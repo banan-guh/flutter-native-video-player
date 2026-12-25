@@ -63,6 +63,9 @@ extension VideoPlayerView {
         let drmConfig = arguments["drmConfig"] as? [String: Any]
         let startAtMs = arguments["startAtMs"] as? Int ?? 0
         let isVariantFallback = arguments[Self.variantFallbackKey] as? Bool ?? false
+        lowLatencyConfig = TwitchLowLatencyConfig.fromMap(
+            arguments["lowLatencyConfig"] as? [String: Any]
+        )
 
         // New media starts in Auto: clear any manual-quality pin so the
         // viewport cap (if configured) applies again.
@@ -87,6 +90,10 @@ extension VideoPlayerView {
         let isHls = isHlsUrl(url)
         npLog("🎬 Loading video - URL: \(urlString), isHLS: \(isHls)")
         canFallBackToVariant = isHls && drmConfig == nil && !isVariantFallback
+        lastLoadUrl = url
+        lastLoadHeaders = headers
+        lastLoadHadDrm = drmConfig != nil
+        isCurrentLoadHls = isHls
 
         // The previous source's qualities must not answer getAvailableQualities
         // for this one (Dart asks right after the load returns).
@@ -102,18 +109,22 @@ extension VideoPlayerView {
         let asset: AVURLAsset
 
         // A NativeVideoPlayerPreloader asset for this URL (never for DRM,
-        // whose licence flow needs a fresh asset) has its playlists loaded.
-        let preloadedAsset = drmConfig == nil
+        // whose licence flow needs a fresh asset, and never when the
+        // low-latency proxy must own playlist loading) has its playlists loaded.
+        playlistResourceLoader = nil
+        let useLowLatencyProxy = isHls && lowLatencyConfig.enabled && drmConfig == nil
+        let preloadedAsset = (drmConfig == nil && !useLowLatencyProxy)
             ? VideoPreloadPool.shared.take(url: urlString, headers: headers)
             : nil
 
         if let preloadedAsset = preloadedAsset {
             asset = preloadedAsset
-        } else if let headers = headers {
-            // Create asset with headers if provided
-            asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
         } else {
-            asset = AVURLAsset(url: url)
+            asset = makeAsset(
+                for: url,
+                headers: headers,
+                useLowLatencyProxy: useLowLatencyProxy
+            )
         }
         
         // Setup DRM if configured
@@ -143,6 +154,7 @@ extension VideoPlayerView {
         if let preferredForwardBufferDuration = preferredForwardBufferDuration {
             playerItem.preferredForwardBufferDuration = preferredForwardBufferDuration
         }
+        applyLowLatencyLiveOffset(to: playerItem)
         player?.automaticallyWaitsToMinimizeStalling = automaticallyWaitsToMinimizeStalling
 
         // Viewport-based quality cap (only the default adaptive load path;

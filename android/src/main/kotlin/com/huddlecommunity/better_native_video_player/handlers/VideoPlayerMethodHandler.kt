@@ -36,6 +36,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import com.huddlecommunity.better_native_video_player.manager.SharedPlayerManager
 import com.huddlecommunity.better_native_video_player.manager.VideoCacheManager
+import com.huddlecommunity.better_native_video_player.hls.TwitchAdTracker
+import com.huddlecommunity.better_native_video_player.hls.TwitchHlsPlaylistParserFactory
+import com.huddlecommunity.better_native_video_player.hls.TwitchLowLatencyConfig
 
 /**
  * Handles method calls from Flutter for video player control
@@ -55,7 +58,9 @@ class VideoPlayerMethodHandler(
     private val diskCacheMaxBytes: Long = VideoCacheManager.DEFAULT_MAX_BYTES,
     // Mix with other apps' audio: never take audio focus, so music or a
     // podcast keeps playing (muted feed tiles, ambient background loops).
-    private val mixWithOthers: Boolean = false
+    private val mixWithOthers: Boolean = false,
+    private var lowLatencyConfig: TwitchLowLatencyConfig = TwitchLowLatencyConfig(),
+    private val adTracker: TwitchAdTracker = TwitchAdTracker()
 ) {
     companion object {
         private const val TAG = "VideoPlayerMethod"
@@ -235,6 +240,7 @@ class VideoPlayerMethodHandler(
             "pause" -> handlePause(result)
             "seekTo" -> handleSeekTo(call, result)
             "seekToLiveEdge" -> handleSeekToLiveEdge(result)
+            "setLowLatencyConfig" -> handleSetLowLatencyConfig(call, result)
             "setVolume" -> handleSetVolume(call, result)
             "setSpeed" -> handleSetSpeed(call, result)
             "setLooping" -> handleSetLooping(call, result)
@@ -271,6 +277,11 @@ class VideoPlayerMethodHandler(
         val mediaInfo = args["mediaInfo"] as? Map<String, Any>
         val drmConfig = args["drmConfig"] as? Map<*, *>
         val startAtMs = (args["startAtMs"] as? Number)?.toLong() ?: 0L
+        lowLatencyConfig = TwitchLowLatencyConfig.fromMap(
+            args["lowLatencyConfig"] as? Map<*, *>
+        )
+        adTracker.clear()
+        eventHandler.sendEvent("adBreakChanged", mapOf("isActive" to false))
 
         // Store media info in the VideoPlayerView
         updateMediaInfo?.invoke(mediaInfo)
@@ -367,7 +378,11 @@ class VideoPlayerMethodHandler(
             }
         }
 
-        val mediaItem = mediaItemBuilder.build()
+        val mediaItem = if (isHls) {
+            applyLowLatencyToMediaItem(mediaItemBuilder.build())
+        } else {
+            mediaItemBuilder.build()
+        }
 
         // Remember the ingredients so sidecar subtitles can be (re)attached
         // later without re-passing the load parameters
@@ -764,7 +779,15 @@ class VideoPlayerMethodHandler(
     ): MediaSource {
         val mainSource: MediaSource = if (currentVideoIsHls) {
             NpLog.d(TAG, "Creating HLS media source")
-            HlsMediaSource.Factory(dataSourceFactory).createMediaSource(mediaItem)
+            HlsMediaSource.Factory(dataSourceFactory)
+                .setPlaylistParserFactory(
+                    TwitchHlsPlaylistParserFactory(
+                        isLowLatencyEnabled = { lowLatencyConfig.enabled },
+                        maxPromoted = { lowLatencyConfig.maxPrefetchSegments },
+                        adTracker = adTracker
+                    )
+                )
+                .createMediaSource(mediaItem)
         } else {
             NpLog.d(TAG, "Creating progressive media source")
             ProgressiveMediaSource.Factory(dataSourceFactory).createMediaSource(mediaItem)
@@ -777,6 +800,61 @@ class VideoPlayerMethodHandler(
                 .createMediaSource(config, C.TIME_UNSET)
         }
         return MergingMediaSource(mainSource, *subtitleSources.toTypedArray())
+    }
+
+    /**
+     * Applies or clears the opt-in Twitch live low-latency MediaItem settings.
+     * Only HLS items are touched; non-HLS items keep stock behavior.
+     */
+    private fun applyLowLatencyToMediaItem(item: MediaItem): MediaItem {
+        if (!currentVideoIsHls) return item
+        val builder = item.buildUpon()
+        if (lowLatencyConfig.enabled) {
+            builder.setLiveConfiguration(
+                MediaItem.LiveConfiguration.Builder()
+                    .setTargetOffsetMs(lowLatencyConfig.targetOffsetMs)
+                    .setMinOffsetMs(lowLatencyConfig.minOffsetMs)
+                    .setMaxOffsetMs(lowLatencyConfig.maxOffsetMs)
+                    .setMinPlaybackSpeed(lowLatencyConfig.minPlaybackSpeed)
+                    .setMaxPlaybackSpeed(lowLatencyConfig.maxPlaybackSpeed)
+                    .build()
+            )
+        } else {
+            builder.setLiveConfiguration(MediaItem.LiveConfiguration.UNSET)
+        }
+        return builder.build()
+    }
+
+    /** Updates the low-latency config and rebuilds the current HLS source in place. */
+    private fun handleSetLowLatencyConfig(call: MethodCall, result: MethodChannel.Result) {
+        val args = call.arguments as? Map<*, *>
+        val config = TwitchLowLatencyConfig.fromMap(args?.get("config") as? Map<*, *>)
+        if (config == lowLatencyConfig) {
+            result.success(null)
+            return
+        }
+        lowLatencyConfig = config
+        val mediaItem = lastMediaItem
+        val dataSourceFactory = lastDataSourceFactory
+        if (!currentVideoIsHls || mediaItem == null ||
+            dataSourceFactory == null || player.currentMediaItem == null
+        ) {
+            result.success(null)
+            return
+        }
+        val position = player.currentPosition
+        val wasPlaying = player.playWhenReady
+        val updatedItem = applyLowLatencyToMediaItem(mediaItem)
+        lastMediaItem = updatedItem
+        player.setMediaSource(buildMediaSourceWithSidecars(updatedItem, dataSourceFactory))
+        player.prepare()
+        player.seekTo(position)
+        player.playWhenReady = wasPlaying
+        NpLog.d(
+            TAG,
+            "Rebuilt HLS source for lowLatency=${config.enabled} at ${position}ms"
+        )
+        result.success(null)
     }
 
     /**

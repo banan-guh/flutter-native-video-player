@@ -11,8 +11,10 @@ import '../fullscreen/fullscreen_hero_transition.dart';
 import '../fullscreen/fullscreen_manager.dart';
 import '../fullscreen/fullscreen_video_player.dart';
 import '../chapters/native_video_player_chapters.dart';
+import '../models/native_video_player_ad_break.dart';
 import '../models/native_video_player_audio_track.dart';
 import '../models/native_video_player_chapter.dart';
+import '../models/native_video_player_low_latency_config.dart';
 import '../models/native_video_player_media_info.dart';
 import '../models/native_video_player_playback_range.dart';
 import '../models/native_video_player_quality.dart';
@@ -468,6 +470,11 @@ class NativeVideoPlayerController {
   /// Method channel wrapper for platform communication
   VideoPlayerMethodChannel? _methodChannel;
 
+  NativeVideoPlayerLowLatencyConfig _lowLatencyConfig =
+      NativeVideoPlayerLowLatencyConfig.disabled;
+
+  NativeVideoPlayerAdBreak _adBreak = NativeVideoPlayerAdBreak.inactive;
+
   /// Android picture-in-picture (app-wide: the activity is the window)
   final AndroidPictureInPicture _androidPip = AndroidPictureInPicture.instance;
 
@@ -688,6 +695,8 @@ class NativeVideoPlayerController {
       StreamController<List<NativeVideoPlayerChapter>>.broadcast();
   final StreamController<NativeVideoPlayerChapter?> _currentChapterController =
       StreamController<NativeVideoPlayerChapter?>.broadcast();
+  final StreamController<NativeVideoPlayerAdBreak> _adBreakController =
+      StreamController<NativeVideoPlayerAdBreak>.broadcast();
 
   /// Updates the internal state
   void _updateState(NativeVideoPlayerState newState) {
@@ -1568,6 +1577,8 @@ class NativeVideoPlayerController {
       'iosBufferConfig': NativeVideoPlayerConfig.global.iosBufferConfig!
           .toMap(),
     if (mediaInfo != null) 'mediaInfo': mediaInfo!.toMap(),
+    if (_lowLatencyConfig.enabled)
+      'lowLatencyConfig': _lowLatencyConfig.toMap(),
   };
 
   /// Sets the overlay builder for fullscreen mode
@@ -2000,12 +2011,22 @@ class NativeVideoPlayerController {
 
     _playReportedDuringLoad = false;
 
+    if (_adBreak.isActive) {
+      _adBreak = NativeVideoPlayerAdBreak.inactive;
+      if (!_adBreakController.isClosed) {
+        _adBreakController.add(NativeVideoPlayerAdBreak.inactive);
+      }
+    }
+
     await _methodChannel!.load(
       url: url,
       autoPlay: autoPlay,
       headers: headers,
       mediaInfo: mediaInfo?.toMap(),
       drmConfig: drmConfig,
+      lowLatencyConfig: _lowLatencyConfig.enabled
+          ? _lowLatencyConfig.toMap()
+          : null,
       // Android attaches URL sources natively (MediaItem.SubtitleConfiguration)
       // so captions can also render in PiP/native fullscreen; iOS and
       // non-URL sources render through the Flutter overlay only.
@@ -2401,6 +2422,29 @@ class NativeVideoPlayerController {
   /// [addControlListener] can show the chapter anywhere.
   Stream<NativeVideoPlayerChapter?> get currentChapterStream =>
       _currentChapterController.stream;
+
+  /// Current stitched ad break reported by native HLS parsing.
+  NativeVideoPlayerAdBreak get adBreak => _adBreak;
+
+  /// Stream of stitched ad break updates, including the countdown while an
+  /// ad is playing and an inactive update when it ends.
+  Stream<NativeVideoPlayerAdBreak> get adBreakStream =>
+      _adBreakController.stream;
+
+  /// Current opt-in low-latency configuration.
+  NativeVideoPlayerLowLatencyConfig get lowLatencyConfig => _lowLatencyConfig;
+
+  /// Updates the low-latency configuration and applies it to the native
+  /// player. Toggling while playing can briefly reload the current stream on
+  /// iOS because the proxy asset URL changes.
+  Future<void> setLowLatencyConfig(
+    NativeVideoPlayerLowLatencyConfig config,
+  ) async {
+    _lowLatencyConfig = config;
+    if (_methodChannel != null) {
+      await _methodChannel!.setLowLatencyConfig(config.toMap());
+    }
+  }
 
   /// Sets the chapters of the loaded video, in any order (they are sorted
   /// by start; of chapters sharing a start the first is kept). Pass an
@@ -3883,6 +3927,7 @@ class NativeVideoPlayerController {
     await _isFullscreenController.close();
     await _isLiveController.close();
     await _qualityChangedController.close();
+    await _adBreakController.close();
     await _qualitiesController.close();
     await _chaptersController.close();
     await _currentChapterController.close();

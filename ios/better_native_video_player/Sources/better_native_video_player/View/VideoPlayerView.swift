@@ -237,6 +237,22 @@ import QuartzCore
     // NativeVideoPlayerConfig; default matches previous behavior)
     var timeUpdateIntervalMs: Int = 500
 
+    // Opt-in Twitch low-latency configuration and the resource loader keeping
+    // the current proxy asset alive while AVPlayer uses it.
+    var lowLatencyConfig: TwitchLowLatencyConfig = .disabled
+    var playlistResourceLoader: TwitchHlsResourceLoader?
+
+    // Last source ingredients so toggling low latency can rebuild the item.
+    var lastLoadUrl: URL?
+    var lastLoadHeaders: [String: String]?
+    var lastLoadHadDrm: Bool = false
+    var isCurrentLoadHls: Bool = false
+
+    // Twitch stitched-ad ranges collected from AVPlayerItem date range metadata.
+    var metadataCollector: AVPlayerItemMetadataCollector?
+    var adBreakRanges: [TwitchAdRange] = []
+    var lastAdBreakKey: String?
+
     // Viewport-based quality capping (NativeVideoPlayerConfig.qualityForViewportSize):
     // caps HLS variant selection to the platform view's physical pixel size.
     // Lifted in native fullscreen and while AirPlay external playback is active.
@@ -453,6 +469,9 @@ import QuartzCore
 
             // Time-update interval and buffer tuning from args
             timeUpdateIntervalMs = args["timeUpdateIntervalMs"] as? Int ?? 500
+            lowLatencyConfig = TwitchLowLatencyConfig.fromMap(
+                args["lowLatencyConfig"] as? [String: Any]
+            )
 
             // Viewport-based quality capping from args
             qualityForViewport = args["qualityForViewport"] as? Bool ?? false
@@ -906,6 +925,8 @@ import QuartzCore
             handleSeekTo(call: call, result: result)
         case "seekToLiveEdge":
             handleSeekToLiveEdge(result: result)
+        case "setLowLatencyConfig":
+            handleSetLowLatencyConfig(call: call, result: result)
         case "setVolume":
             handleSetVolume(call: call, result: result)
         case "setSpeed":

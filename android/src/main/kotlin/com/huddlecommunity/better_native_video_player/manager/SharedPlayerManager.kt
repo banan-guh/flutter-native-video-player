@@ -14,6 +14,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import com.huddlecommunity.better_native_video_player.VideoPlayerMediaSessionService
 import com.huddlecommunity.better_native_video_player.handlers.VideoPlayerNotificationHandler
+import com.huddlecommunity.better_native_video_player.hls.TwitchLowLatencyConfig
 import com.huddlecommunity.better_native_video_player.handlers.VideoPlayerEventHandler
 import io.flutter.plugin.common.EventChannel
 
@@ -88,11 +89,18 @@ class SharedPlayerManager {
         controllerId: Int,
         bufferConfig: Map<*, *>? = null,
         prioritizeActivePlayback: Boolean = false,
-        forceSoftwareDecoders: Boolean = false
+        forceSoftwareDecoders: Boolean = false,
+        lowLatencyConfig: TwitchLowLatencyConfig? = null
     ): Pair<ExoPlayer, Boolean> {
         val alreadyExisted = players.containsKey(controllerId)
         val player = players.getOrPut(controllerId) {
-            buildPlayer(context, bufferConfig, prioritizeActivePlayback, forceSoftwareDecoders)
+            buildPlayer(
+                context,
+                bufferConfig,
+                prioritizeActivePlayback,
+                forceSoftwareDecoders,
+                lowLatencyConfig
+            )
         }
         managersWithPlayers.add(this)
         return Pair(player, alreadyExisted)
@@ -107,7 +115,8 @@ class SharedPlayerManager {
         context: Context,
         bufferConfig: Map<*, *>? = null,
         prioritizeActivePlayback: Boolean = false,
-        forceSoftwareDecoders: Boolean = false
+        forceSoftwareDecoders: Boolean = false,
+        lowLatencyConfig: TwitchLowLatencyConfig? = null
     ): ExoPlayer {
         // Decoder fallback is always on: when the primary decoder for a
         // format fails to initialize (flaky vendor hardware decoders are a
@@ -148,6 +157,25 @@ class SharedPlayerManager {
             // active, so a lone player is never slowed down. The observer
             // promotes/demotes on play/pause transitions.
             builder.setPriority(C.PRIORITY_PLAYBACK_PRELOAD)
+        }
+        if (lowLatencyConfig?.enabled == true && bufferConfig == null) {
+            builder.setLoadControl(
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(
+                        lowLatencyConfig.minBufferMs,
+                        lowLatencyConfig.maxBufferMs,
+                        lowLatencyConfig.bufferForPlaybackMs,
+                        lowLatencyConfig.bufferForPlaybackAfterRebufferMs
+                    )
+                    .build()
+            )
+            NpLog.d(
+                TAG,
+                "Built player with low-latency buffer config: " +
+                    "min=${lowLatencyConfig.minBufferMs} max=${lowLatencyConfig.maxBufferMs} " +
+                    "forPlayback=${lowLatencyConfig.bufferForPlaybackMs} " +
+                    "afterRebuffer=${lowLatencyConfig.bufferForPlaybackAfterRebufferMs}"
+            )
         }
         if (bufferConfig != null) {
             val minBufferMs = (bufferConfig["minBufferMs"] as? Number)?.toInt() ?: 50000

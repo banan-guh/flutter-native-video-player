@@ -9,6 +9,8 @@ import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.C
 import androidx.media3.exoplayer.ExoPlayer
+import com.huddlecommunity.better_native_video_player.hls.TwitchAdBreak
+import com.huddlecommunity.better_native_video_player.hls.TwitchAdTracker
 
 /**
  * Observes ExoPlayer state changes and reports them via EventHandler
@@ -22,7 +24,8 @@ class VideoPlayerObserver(
     private val controllerId: Int? = null,
     private val viewId: Long? = null,
     private val updateIntervalMs: Long = 500L,
-    private val prioritizeActivePlayback: Boolean = false
+    private val prioritizeActivePlayback: Boolean = false,
+    private val adTracker: TwitchAdTracker? = null
 ) : Player.Listener {
 
     companion object {
@@ -53,9 +56,40 @@ class VideoPlayerObserver(
     private val timeUpdateRunnable = object : Runnable {
         override fun run() {
             sendTimeUpdate()
+            checkAdBreak()
             if (isTickerRunning) {
                 handler.postDelayed(this, updateIntervalMs)
             }
+        }
+    }
+
+    private var lastAdBreakKey: String? = null
+
+    /** Emits stitched-ad state and countdown updates while an ad is playing. */
+    private fun checkAdBreak() {
+        val tracker = adTracker ?: return
+        val ad: TwitchAdBreak? = tracker.activeBreak()
+        val remainingSeconds = ad?.let { (it.remainingMs + 999L) / 1000L }
+        val key = if (ad == null) {
+            "inactive"
+        } else {
+            "${ad.position}/${ad.total}/$remainingSeconds"
+        }
+        if (key == lastAdBreakKey) return
+        lastAdBreakKey = key
+        if (ad == null) {
+            eventHandler.sendEvent("adBreakChanged", mapOf("isActive" to false))
+        } else {
+            eventHandler.sendEvent(
+                "adBreakChanged",
+                mapOf(
+                    "isActive" to true,
+                    "position" to ad.position,
+                    "total" to ad.total,
+                    "remainingMs" to ad.remainingMs,
+                    "durationMs" to ad.durationMs
+                )
+            )
         }
     }
 
@@ -183,6 +217,7 @@ class VideoPlayerObserver(
         } else {
             // One final update so paused UIs show the exact position
             sendTimeUpdate()
+            checkAdBreak()
             stopTicker()
         }
 
@@ -263,6 +298,8 @@ class VideoPlayerObserver(
         // A new source (load): its first READY is "loaded" again
         if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
             hasBeenReady = false
+            lastAdBreakKey = null
+            checkAdBreak()
         }
     }
 

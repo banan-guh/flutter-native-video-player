@@ -190,6 +190,7 @@ extension VideoPlayerView {
         let nowPlayingResyncEvery = max(1, Int((5000.0 / Double(timeUpdateIntervalMs)).rounded()))
         timeObserver = player?.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] _ in
             guard let self = self, let player = self.player, let currentItem = player.currentItem else { return }
+            self.updateAdBreakState()
 
             // Resync Now Playing elapsed time only every ~5s: the system
             // extrapolates position from the playback rate, and the

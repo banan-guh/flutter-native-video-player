@@ -8,6 +8,8 @@ import com.huddlecommunity.better_native_video_player.handlers.VideoPlayerEventH
 import com.huddlecommunity.better_native_video_player.handlers.VideoPlayerMethodHandler
 import com.huddlecommunity.better_native_video_player.handlers.VideoPlayerNotificationHandler
 import com.huddlecommunity.better_native_video_player.handlers.VideoPlayerObserver
+import com.huddlecommunity.better_native_video_player.hls.TwitchAdTracker
+import com.huddlecommunity.better_native_video_player.hls.TwitchLowLatencyConfig
 import com.huddlecommunity.better_native_video_player.manager.SharedPlayerManager
 import com.huddlecommunity.better_native_video_player.manager.VideoCacheManager
 import io.flutter.plugin.common.BinaryMessenger
@@ -52,6 +54,9 @@ class PlayerBackendSession(
     val notificationHandler: VideoPlayerNotificationHandler
     val methodHandler: VideoPlayerMethodHandler
     val observer: VideoPlayerObserver
+    val adTracker: TwitchAdTracker = TwitchAdTracker()
+    val lowLatencyConfig: TwitchLowLatencyConfig =
+        TwitchLowLatencyConfig.fromMap(args?.get("lowLatencyConfig") as? Map<*, *>)
 
     var currentMediaInfo: Map<String, Any>? = null
         private set
@@ -93,7 +98,8 @@ class PlayerBackendSession(
                 controllerId,
                 bufferConfig,
                 prioritizeActivePlayback,
-                forceSoftwareDecoders
+                forceSoftwareDecoders,
+                lowLatencyConfig
             )
             sharedFlag = alreadyExisted
             if (alreadyExisted) {
@@ -109,7 +115,8 @@ class PlayerBackendSession(
                 context,
                 bufferConfig,
                 prioritizeActivePlayback,
-                forceSoftwareDecoders
+                forceSoftwareDecoders,
+                lowLatencyConfig
             )
         }
         isSharedPlayer = sharedFlag
@@ -153,7 +160,9 @@ class PlayerBackendSession(
             enableDiskCache = args?.get("androidEnableDiskCache") as? Boolean ?: false,
             diskCacheMaxBytes = (args?.get("androidDiskCacheMaxBytes") as? Number)?.toLong()
                 ?: VideoCacheManager.DEFAULT_MAX_BYTES,
-            mixWithOthers = mixWithOthers
+            mixWithOthers = mixWithOthers,
+            lowLatencyConfig = lowLatencyConfig,
+            adTracker = adTracker
         )
 
         // Setup observer with notification handler and media info getter
@@ -167,7 +176,8 @@ class PlayerBackendSession(
             controllerId = controllerId,
             viewId = viewId,
             updateIntervalMs = timeUpdateIntervalMs,
-            prioritizeActivePlayback = prioritizeActivePlayback
+            prioritizeActivePlayback = prioritizeActivePlayback,
+            adTracker = adTracker
         )
         player.addListener(observer)
 

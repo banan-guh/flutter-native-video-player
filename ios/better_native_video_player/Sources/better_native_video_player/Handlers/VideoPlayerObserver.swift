@@ -8,6 +8,14 @@ extension VideoPlayerView {
         // never-registered observer, and double-adds deliver twice).
         removeItemObservers()
 
+        adBreakRanges = []
+        lastAdBreakKey = nil
+        let collector = AVPlayerItemMetadataCollector()
+        collector.setDelegate(self, queue: .main)
+        item.add(collector)
+        metadataCollector = collector
+        updateAdBreakState()
+
         item.addObserver(self, forKeyPath: "status", options: [.new, .old], context: nil)
         item.addObserver(self, forKeyPath: "playbackBufferEmpty", options: [.new], context: nil)
         item.addObserver(self, forKeyPath: "playbackLikelyToKeepUp", options: [.new], context: nil)
@@ -56,6 +64,10 @@ extension VideoPlayerView {
     /// Removes the KVO registrations made on [observedItem], if any.
     func removeItemObservers() {
         guard let item = observedItem else { return }
+        if let collector = metadataCollector {
+            item.remove(collector)
+            metadataCollector = nil
+        }
         item.removeObserver(self, forKeyPath: "status")
         item.removeObserver(self, forKeyPath: "playbackBufferEmpty")
         item.removeObserver(self, forKeyPath: "playbackLikelyToKeepUp")
@@ -597,5 +609,114 @@ extension VideoPlayerView {
         } else {
             npLog("   - No AirPlay-related changes (device=nil, playerActive=false)")
         }
+    }
+}
+
+// MARK: - Twitch stitched-ad detection
+
+extension VideoPlayerView: AVPlayerItemMetadataCollectorPushDelegate {
+    public func metadataCollector(
+        _ metadataCollector: AVPlayerItemMetadataCollector,
+        didCollect metadataGroups: [AVDateRangeMetadataGroup],
+        indexesOfNewGroups: IndexSet,
+        indexesOfModifiedGroups: IndexSet
+    ) {
+        let defaultAdPodDuration: TimeInterval = 90
+        var ranges: [TwitchAdRange] = []
+        for group in metadataGroups {
+            let isStitchedAd = group.classifyingLabel == "twitch-stitched-ad"
+                || group.uniqueID?.hasPrefix("stitched-ad-") == true
+                || group.items.contains {
+                    (($0.key as? String) ?? "").hasPrefix("X-TV-TWITCH-AD-")
+                }
+            guard isStitchedAd else { continue }
+
+            let start = group.startDate
+            let end = group.endDate
+                ?? Self.adAttributeDouble(
+                    from: group.items,
+                    key: "X-TV-TWITCH-AD-POD-FILLED-DURATION"
+                ).map { start.addingTimeInterval($0) }
+                ?? Self.adAttributeDouble(
+                    from: group.items,
+                    key: "DURATION"
+                ).map { start.addingTimeInterval($0) }
+                ?? start.addingTimeInterval(defaultAdPodDuration)
+            let position = max(1, Self.adAttributeInt(from: group.items, key: "X-TV-TWITCH-AD-POD-POSITION") + 1)
+            let total = max(1, Self.adAttributeInt(from: group.items, key: "X-TV-TWITCH-AD-POD-LENGTH"))
+            ranges.append(TwitchAdRange(start: start, end: end, position: position, total: total))
+        }
+        adBreakRanges = ranges
+        updateAdBreakState()
+    }
+
+    static func adAttributeDouble(
+        from items: [AVMetadataItem],
+        key expected: String
+    ) -> TimeInterval? {
+        for item in items {
+            guard let key = item.key as? String, key == expected else { continue }
+            if let value = (item.value as? NSNumber)?.doubleValue {
+                return value
+            }
+            if let string = item.stringValue ?? (item.value as? String),
+               let value = TimeInterval(string) {
+                return value
+            }
+        }
+        return nil
+    }
+
+    static func adAttributeInt(from items: [AVMetadataItem], key expected: String) -> Int {
+        for item in items {
+            guard let key = item.key as? String, key == expected else { continue }
+            if let value = item.value as? NSNumber {
+                return value.intValue
+            }
+            if let string = item.stringValue ?? (item.value as? String), let value = Int(string) {
+                return value
+            }
+        }
+        return 0
+    }
+
+    /// Emits stitched-ad state and countdown updates on transitions, driven by
+    /// the metadata collector and the periodic time observer.
+    func updateAdBreakState() {
+        guard let item = player?.currentItem, let now = item.currentDate() else {
+            emitAdBreakInactiveIfNeeded()
+            return
+        }
+        let active = adBreakRanges.first { now >= $0.start && now < $0.end }
+        let remainingMs: Int
+        let key: String
+        if let active = active {
+            let remaining = max(0, active.end.timeIntervalSince(now))
+            remainingMs = Int((remaining * 1000).rounded())
+            key = "\(active.position)/\(active.total)/\(Int(ceil(remaining)))"
+        } else {
+            remainingMs = 0
+            key = "inactive"
+        }
+        guard key != lastAdBreakKey else { return }
+        lastAdBreakKey = key
+        if let active = active {
+            let durationMs = Int((active.end.timeIntervalSince(active.start) * 1000).rounded())
+            sendEvent("adBreakChanged", data: [
+                "isActive": true,
+                "position": active.position,
+                "total": active.total,
+                "remainingMs": remainingMs,
+                "durationMs": durationMs
+            ])
+        } else {
+            sendEvent("adBreakChanged", data: ["isActive": false])
+        }
+    }
+
+    private func emitAdBreakInactiveIfNeeded() {
+        guard lastAdBreakKey != "inactive" else { return }
+        lastAdBreakKey = "inactive"
+        sendEvent("adBreakChanged", data: ["isActive": false])
     }
 }

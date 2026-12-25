@@ -132,6 +132,7 @@ class VideoPlayerMethodChannel {
     Map<String, String>? headers,
     Map<String, dynamic>? mediaInfo,
     Map<String, dynamic>? drmConfig,
+    Map<String, dynamic>? lowLatencyConfig,
     List<Map<String, dynamic>>? sidecarSubtitles,
     int? startAtMs,
   }) async {
@@ -151,6 +152,10 @@ class VideoPlayerMethodChannel {
 
     if (drmConfig != null) {
       params['drmConfig'] = drmConfig;
+    }
+
+    if (lowLatencyConfig != null) {
+      params['lowLatencyConfig'] = lowLatencyConfig;
     }
 
     if (sidecarSubtitles != null) {
@@ -209,6 +214,18 @@ class VideoPlayerMethodChannel {
       });
     } catch (e) {
       debugPrint('Failed to toggle PiP subtitle suppression: $e');
+    }
+  }
+
+  /// Applies the opt-in low-latency configuration to the current player.
+  Future<void> setLowLatencyConfig(Map<String, dynamic> config) async {
+    try {
+      await _methodChannel.invokeMethod<void>('setLowLatencyConfig', {
+        'viewId': primaryPlatformViewId,
+        'config': config,
+      });
+    } catch (e) {
+      debugPrint('Failed to set low latency config: $e');
     }
   }
 

@@ -293,6 +293,21 @@ extension _ControllerEventPlumbing on NativeVideoPlayerController {
     final map = eventMap as Map<dynamic, dynamic>;
     final String eventName = map['event'] as String;
 
+    // Stitched ad breaks from the native HLS parser. Delivered on the view
+    // channel like time updates and ignored after disposal.
+    if (eventName == 'adBreakChanged') {
+      final NativeVideoPlayerAdBreak adBreak = NativeVideoPlayerAdBreak.fromMap(
+        map,
+      );
+      if (adBreak != _adBreak) {
+        _adBreak = adBreak;
+        if (!_adBreakController.isClosed) {
+          _adBreakController.add(adBreak);
+        }
+      }
+      return;
+    }
+
     // NOTE: PiP and AirPlay events are now handled by the controller-level
     // event channel (_handleControllerEvent) to persist when views are disposed
 
