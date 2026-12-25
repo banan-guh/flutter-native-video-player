@@ -4,17 +4,17 @@ ermchat's fork of [plug-and-pay/flutter-native-video-player](https://github.com/
 
 This fork exists to carry a small set of native player changes needed by ermchat. Upstream remains the source of general fixes and features.
 
-## Fork status
+## Fork changes
 
-Current patches are in progress. Planned or active changes on `ermchat-patches`:
-
-- Optional low-latency playback for Twitch live HLS, off by default.
-  - Android: opt-in prefetch segment promotion, target duration rewriting, live configuration and load control tuning.
-  - iOS: opt-in playlist resource loader that promotes Twitch prefetch segments, plus configurable live edge offset.
-  - Dart API passthrough so apps can toggle low latency at runtime.
-- Twitch stitched-ad break parsing exposed as native events, planned to replace ermchat's Dart manifest polling.
-
-Nothing is enabled unless the host app opts in. Defaults stay stock for VOD and other streams.
+- Optional low-latency playback for live HLS, off by default.
+  - Android: media3 HLS parser promotes Twitch `#EXT-X-TWITCH-PREFETCH` segments and rewrites target duration, MediaItem live configuration sets the live edge offset and catch-up speeds, and the player gets low-latency buffer tuning when created with low latency enabled.
+  - iOS: an `AVAssetResourceLoaderDelegate` rewrites master and media playlists, promotes prefetch segments, lowers target duration, and sets `configuredTimeOffsetFromLive`. If the proxied item fails to load, it retries once with the plain URL so playback falls back to normal latency.
+  - Dart API: `NativeVideoPlayerLowLatencyConfig` and `controller.setLowLatencyConfig(...)`. Also accepts the config in `NativeVideoPlayerController` creation params and `load` when enabled.
+- Native Twitch stitched-ad parsing on both platforms.
+  - Reads `#EXT-X-DATERANGE` tags with `CLASS="twitch-stitched-ad"` or Twitch ad attributes.
+  - Emits `adBreakChanged` updates with `isActive`, `position`, `total`, `remainingMs` and `durationMs`.
+  - Dart API: `controller.adBreak` and `controller.adBreakStream`.
+- Defaults remain stock platform behavior for VOD and non-opt-in streams.
 
 ## Branch layout
 
@@ -50,7 +50,11 @@ Upstream documentation and examples are at [plug-and-pay/flutter-native-video-pl
 ## Basic usage
 
 ```dart
-final controller = NativeVideoPlayerController(id: 1, autoPlay: true);
+final controller = NativeVideoPlayerController(
+  id: 1,
+  autoPlay: true,
+  showNativeControls: false,
+);
 
 await controller.initialize();
 await controller.load(
@@ -63,7 +67,21 @@ await controller.load(
 NativeVideoPlayer(controller: controller)
 ```
 
-The upstream README and `example/` directory remain useful for full API coverage.
+Opt-in low latency and listen for stitched-ad updates:
+
+```dart
+await controller.setLowLatencyConfig(
+  const NativeVideoPlayerLowLatencyConfig(enabled: true),
+);
+
+controller.adBreakStream.listen((adBreak) {
+  if (adBreak.isActive) {
+    print('Ad ${adBreak.position}/${adBreak.total}: ${adBreak.remaining}');
+  }
+});
+```
+
+Low latency and ad events are opt-in or passive: with no config passed, playback matches the stock plugin.
 
 ## Platform setup
 
