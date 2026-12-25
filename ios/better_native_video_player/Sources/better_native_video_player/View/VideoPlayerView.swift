@@ -247,6 +247,7 @@ import QuartzCore
     var lastLoadHeaders: [String: String]?
     var lastLoadHadDrm: Bool = false
     var isCurrentLoadHls: Bool = false
+    var usedLowLatencyProxy: Bool = false
 
     // Twitch stitched-ad ranges collected from AVPlayerItem date range metadata.
     var metadataCollector: AVPlayerItemMetadataCollector?

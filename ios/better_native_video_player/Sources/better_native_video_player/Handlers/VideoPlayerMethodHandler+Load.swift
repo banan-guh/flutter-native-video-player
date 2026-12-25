@@ -63,9 +63,10 @@ extension VideoPlayerView {
         let drmConfig = arguments["drmConfig"] as? [String: Any]
         let startAtMs = arguments["startAtMs"] as? Int ?? 0
         let isVariantFallback = arguments[Self.variantFallbackKey] as? Bool ?? false
-        lowLatencyConfig = TwitchLowLatencyConfig.fromMap(
-            arguments["lowLatencyConfig"] as? [String: Any]
-        )
+        let isLowLatencyFallback = arguments[Self.lowLatencyFallbackKey] as? Bool ?? false
+        lowLatencyConfig = isLowLatencyFallback
+            ? .disabled
+            : TwitchLowLatencyConfig.fromMap(arguments["lowLatencyConfig"] as? [String: Any])
 
         // New media starts in Auto: clear any manual-quality pin so the
         // viewport cap (if configured) applies again.
@@ -112,6 +113,7 @@ extension VideoPlayerView {
         // whose licence flow needs a fresh asset, and never when the
         // low-latency proxy must own playlist loading) has its playlists loaded.
         playlistResourceLoader = nil
+        usedLowLatencyProxy = false
         let useLowLatencyProxy = isHls && lowLatencyConfig.enabled && drmConfig == nil
         let preloadedAsset = (drmConfig == nil && !useLowLatencyProxy)
             ? VideoPreloadPool.shared.take(url: urlString, headers: headers)
@@ -125,6 +127,7 @@ extension VideoPlayerView {
                 headers: headers,
                 useLowLatencyProxy: useLowLatencyProxy
             )
+            usedLowLatencyProxy = playlistResourceLoader != nil
         }
         
         // Setup DRM if configured
@@ -375,6 +378,10 @@ extension VideoPlayerView {
 
                 if self.willFallBackToVariant(after: item) {
                     self.loadVariantFallback(call: call, masterUrl: url, headers: headers, result: result)
+                    return
+                }
+                if self.willFallBackToLowLatency(item) {
+                    self.loadLowLatencyFallback(call: call, result: result)
                     return
                 }
 

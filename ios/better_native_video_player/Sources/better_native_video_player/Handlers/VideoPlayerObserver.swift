@@ -157,7 +157,7 @@ extension VideoPlayerView {
                         sendEvent("isInitialized")
                     }
                 case .failed:
-                    if willFallBackToVariant(after: item) {
+                    if willFallBackToVariant(after: item) || willFallBackToLowLatency(item) {
                         break
                     }
 

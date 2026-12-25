@@ -66,6 +66,7 @@ final class TwitchHlsResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
 
     private let headers: [String: String]?
     private let maxPrefetchSegments: Int
+    private var didLogRewrite = false
 
     init(headers: [String: String]?, maxPrefetchSegments: Int) {
         self.headers = headers
@@ -119,20 +120,27 @@ final class TwitchHlsResourceLoader: NSObject, AVAssetResourceLoaderDelegate {
             self.queue.async {
                 if loadingRequest.isCancelled { return }
                 if let error = error {
+                    npLog("LowLatency: playlist request failed: \(error.localizedDescription)")
                     loadingRequest.finishLoading(with: error)
                     return
                 }
                 guard let data = data else {
+                    npLog("LowLatency: playlist request returned no data")
                     loadingRequest.finishLoading(with: URLError(.badServerResponse))
                     return
                 }
                 if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                    npLog("LowLatency: playlist request HTTP \(http.statusCode)")
                     loadingRequest.finishLoading(with: URLError(.badServerResponse))
                     return
                 }
                 let finalURL = response?.url ?? original
                 let text = String(data: data, encoding: .utf8) ?? ""
                 let rewritten = self.rewritePlaylist(text, baseURL: finalURL)
+                if !self.didLogRewrite && rewritten != text {
+                    self.didLogRewrite = true
+                    npLog("LowLatency: rewrote playlist for \(original.host ?? "stream")")
+                }
                 let output = rewritten.data(using: .utf8) ?? data
                 if let contentRequest = loadingRequest.contentInformationRequest {
                     contentRequest.contentType = "application/vnd.apple.mpegurl"
@@ -402,5 +410,33 @@ extension VideoPlayerView {
         }
         npLog("LowLatency: rebuilt item enabled=\(config.enabled)")
         result(nil)
+    }
+}
+
+
+extension VideoPlayerView {
+    static let lowLatencyFallbackKey = "isLowLatencyFallback"
+
+    func willFallBackToLowLatency(_ item: AVPlayerItem) -> Bool {
+        usedLowLatencyProxy && player?.currentItem === item
+    }
+
+    /// If the proxied low-latency asset fails to load, retry the same source
+    /// without the proxy so playback still starts at normal latency.
+    func loadLowLatencyFallback(
+        call: FlutterMethodCall,
+        result: @escaping FlutterResult
+    ) {
+        guard var arguments = call.arguments as? [String: Any] else {
+            result(FlutterError(code: "LOAD_ERROR", message: "Invalid fallback arguments", details: nil))
+            return
+        }
+        npLog("LowLatency: proxy item failed, retrying without low-latency proxy")
+        arguments.removeValue(forKey: "lowLatencyConfig")
+        arguments[Self.lowLatencyFallbackKey] = true
+        handleLoad(
+            call: FlutterMethodCall(methodName: call.method, arguments: arguments),
+            result: result
+        )
     }
 }
