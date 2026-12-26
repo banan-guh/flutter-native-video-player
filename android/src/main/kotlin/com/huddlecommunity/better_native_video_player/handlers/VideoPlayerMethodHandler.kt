@@ -526,7 +526,9 @@ class VideoPlayerMethodHandler(
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 player.removeListener(this)
-                result.error("LOAD_ERROR", error.message ?: "Unknown error", null)
+                val status = VideoPlayerObserver.httpStatus(error)
+                val details = status?.let { mapOf("httpStatus" to it) }
+                result.error("LOAD_ERROR", error.message ?: "Unknown error", details)
             }
         }
         player.addListener(listener)

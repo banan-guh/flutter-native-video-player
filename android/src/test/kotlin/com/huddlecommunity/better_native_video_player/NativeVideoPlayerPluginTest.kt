@@ -1,8 +1,13 @@
 package com.huddlecommunity.better_native_video_player
 
 import android.content.Context
+import android.net.Uri
 import android.os.Looper
+import androidx.media3.common.PlaybackException
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import com.huddlecommunity.better_native_video_player.handlers.VideoPlayerObserver
 import com.huddlecommunity.better_native_video_player.manager.SharedPlayerManager
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.BinaryMessenger
@@ -18,6 +23,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.io.IOException
 import java.nio.ByteBuffer
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -82,6 +88,35 @@ class NativeVideoPlayerPluginTest {
     @AfterTest
     fun detachEngines() {
         engines.asReversed().forEach { it.detach() }
+    }
+
+    @Test
+    fun playerErrorExposesHttpStatusFromResponseCause() {
+        val response = HttpDataSource.InvalidResponseCodeException(
+            404,
+            "Not Found",
+            IOException("not found"),
+            emptyMap(),
+            DataSpec(Uri.parse("https://usher.ttvnw.net/api/channel/hls/example.m3u8")),
+            byteArrayOf()
+        )
+        val playback = PlaybackException(
+            "Source error",
+            response,
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+        )
+
+        assertEquals(404, VideoPlayerObserver.httpStatus(playback))
+        assertEquals(404, VideoPlayerObserver.httpStatus(response))
+        assertNull(
+            VideoPlayerObserver.httpStatus(
+                PlaybackException(
+                    "Other error",
+                    IOException("offline"),
+                    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+                )
+            )
+        )
     }
 
     @Test

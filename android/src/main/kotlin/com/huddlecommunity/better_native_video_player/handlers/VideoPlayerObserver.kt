@@ -8,6 +8,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.C
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import com.huddlecommunity.better_native_video_player.hls.TwitchAdBreak
 import com.huddlecommunity.better_native_video_player.hls.TwitchAdTracker
@@ -30,6 +31,18 @@ class VideoPlayerObserver(
 
     companion object {
         private const val TAG = "VideoPlayerObserver"
+
+        /** HTTP status from a Media3 network failure, if the cause chain carries one. */
+        fun httpStatus(error: Throwable?): Int? {
+            var cause = error
+            while (cause != null) {
+                if (cause is HttpDataSource.InvalidResponseCodeException) {
+                    return cause.responseCode
+                }
+                cause = cause.cause
+            }
+            return null
+        }
     }
 
     // Track if we've already sent a buffering event to avoid duplicates
@@ -317,10 +330,9 @@ class VideoPlayerObserver(
 
     override fun onPlayerError(error: PlaybackException) {
         NpLog.e(TAG, "Player error: ${error.message}", error)
-        eventHandler.sendEvent(
-            "error",
-            mapOf("message" to (error.message ?: "Unknown error"))
-        )
+        val data = mutableMapOf<String, Any>("message" to (error.message ?: "Unknown error"))
+        httpStatus(error)?.let { data["httpStatus"] = it }
+        eventHandler.sendEvent("error", data)
     }
 
     override fun onDeviceInfoChanged(deviceInfo: androidx.media3.common.DeviceInfo) {

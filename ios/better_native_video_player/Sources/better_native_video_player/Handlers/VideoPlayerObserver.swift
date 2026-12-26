@@ -1,6 +1,15 @@
 import AVFoundation
 import Foundation
 
+/// HTTP status from the item's most recent error log entry, when present.
+func playerItemHTTPStatus(_ item: AVPlayerItem?) -> Int? {
+    guard let events = item?.errorLog()?.events else { return nil }
+    for event in events.reversed() where event.errorStatusCode > 0 {
+        return event.errorStatusCode
+    }
+    return nil
+}
+
 extension VideoPlayerView {
     func addObservers(to item: AVPlayerItem) {
         // Called once per load: drop the previous item's registrations first
@@ -161,7 +170,9 @@ extension VideoPlayerView {
                         break
                     }
 
-                    sendEvent("error", data: ["message": item.error?.localizedDescription ?? "Unknown"])
+                    var data: [String: Any] = ["message": item.error?.localizedDescription ?? "Unknown"]
+                    if let status = playerItemHTTPStatus(item) { data["httpStatus"] = status }
+                    sendEvent("error", data: data)
                 default: break
                 }
             case "playbackBufferEmpty":
@@ -388,11 +399,13 @@ extension VideoPlayerView {
             return
         }
 
+        let item = notification.object as? AVPlayerItem ?? player?.currentItem
+        var data: [String: Any] = ["message": "Unknown error"]
         if let error = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error {
-            sendEvent("error", data: ["message": error.localizedDescription])
-        } else {
-            sendEvent("error", data: ["message": "Unknown error"])
+            data["message"] = error.localizedDescription
         }
+        if let status = playerItemHTTPStatus(item) { data["httpStatus"] = status }
+        sendEvent("error", data: data)
     }
 
     @objc func videoDidEnd() {

@@ -745,6 +745,26 @@ img.jpg#xywh=oops,0,160
     });
   });
 
+  group('activity errors', () {
+    testWidgets('native HTTP status stays on the error event', (tester) async {
+      await attachView(tester);
+      await controller.load(url: 'https://example.com/live.m3u8');
+      final events = <PlayerActivityEvent>[];
+      controller.addActivityListener(events.add);
+
+      await sendEvent(tester, {
+        'event': 'error',
+        'message': 'Source error',
+        'httpStatus': 404,
+      });
+
+      final error = events.lastWhere(
+        (event) => event.state == PlayerActivityState.error,
+      );
+      expect(error.data?['httpStatus'], 404);
+    });
+  });
+
   group('completed', () {
     Future<void> playToEnd(WidgetTester tester) async {
       await attachView(tester);

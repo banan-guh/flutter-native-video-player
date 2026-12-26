@@ -386,7 +386,9 @@ extension VideoPlayerView {
                 }
 
                 let error = item.error?.localizedDescription ?? "Unknown error"
-                result(FlutterError(code: "LOAD_ERROR", message: error, details: nil))
+                var details: [String: Any]? = nil
+                if let status = playerItemHTTPStatus(item) { details = ["httpStatus": status] }
+                result(FlutterError(code: "LOAD_ERROR", message: error, details: details))
 
             case .unknown:
                 break
