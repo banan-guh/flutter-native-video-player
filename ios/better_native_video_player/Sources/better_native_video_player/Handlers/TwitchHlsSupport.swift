@@ -402,7 +402,7 @@ extension VideoPlayerView {
         applyEmbeddedTextScale()
         setupPeriodicTimeObserver()
         if previousTime.isValid && previousTime.seconds.isFinite && previousTime.seconds > 0 {
-            player?.seek(to: previousTime, toleranceBefore: .zero, toleranceAfter: .zero, completionHandler: nil)
+            player?.seek(to: previousTime, toleranceBefore: .zero, toleranceAfter: .zero) { _ in }
         }
         if wasPlaying {
             player?.play()
