@@ -31,6 +31,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
 
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [28])
@@ -230,6 +232,22 @@ class NativeVideoPlayerPluginTest {
         assertEquals(backgroundPlayer, background.manager.getOrCreatePlayer(context, 1).first)
     }
 
+
+    @Test
+    fun sharedPlayerKeepsOneAudioFocusOwnerAcrossViews() {
+        val context: Context = RuntimeEnvironment.getApplication()
+        val player = Mockito.mock(ExoPlayer::class.java)
+        val manager = SharedPlayerManager()
+        val first = manager.getOrCreateAudioFocus(context, 7, player, mixWithOthers = false)
+        val second = manager.getOrCreateAudioFocus(context, 7, player, mixWithOthers = true)
+
+        assertSame(first, second)
+        assertTrue(second.mixWithOthers)
+        assertEquals(
+            1,
+            Mockito.mockingDetails(player).invocations.count { it.method.name == "addListener" }
+        )
+    }
 
     @Test
     fun matchingViewIdsRouteAndDisposeOnlyWithinTheirEngine() {

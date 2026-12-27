@@ -5,6 +5,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.huddlecommunity.better_native_video_player.handlers.VideoPlayerEventHandler
+import com.huddlecommunity.better_native_video_player.handlers.PlayerAudioFocus
 import com.huddlecommunity.better_native_video_player.handlers.VideoPlayerMethodHandler
 import com.huddlecommunity.better_native_video_player.handlers.VideoPlayerNotificationHandler
 import com.huddlecommunity.better_native_video_player.handlers.VideoPlayerObserver
@@ -55,6 +56,7 @@ class PlayerBackendSession(
     val methodHandler: VideoPlayerMethodHandler
     val observer: VideoPlayerObserver
     val adTracker: TwitchAdTracker = TwitchAdTracker()
+    private val audioFocus: PlayerAudioFocus
     val lowLatencyConfig: TwitchLowLatencyConfig =
         TwitchLowLatencyConfig.fromMap(args?.get("lowLatencyConfig") as? Map<*, *>)
 
@@ -147,6 +149,16 @@ class PlayerBackendSession(
         val mixWithOthers = args?.get("mixWithOthers") as? Boolean ?: false
         notificationHandler.mixWithOthers = mixWithOthers
 
+        // One audio-focus owner per shared player, so view recreation never
+        // leaves extra listeners on the same ExoPlayer.
+        audioFocus = if (controllerId != null) {
+            sharedPlayerManager.getOrCreateAudioFocus(
+                context, controllerId, player, mixWithOthers
+            )
+        } else {
+            PlayerAudioFocus(context, player, mixWithOthers)
+        }
+
         // Setup method handler with callback to update media info
         methodHandler = VideoPlayerMethodHandler(
             context = context,
@@ -161,6 +173,7 @@ class PlayerBackendSession(
             diskCacheMaxBytes = (args?.get("androidDiskCacheMaxBytes") as? Number)?.toLong()
                 ?: VideoCacheManager.DEFAULT_MAX_BYTES,
             mixWithOthers = mixWithOthers,
+            audioFocus = audioFocus,
             lowLatencyConfig = lowLatencyConfig,
             adTracker = adTracker
         )
@@ -355,6 +368,7 @@ class PlayerBackendSession(
             sharedPlayerManager.unregisterView(controllerId, viewId)
         } else {
             // Only release if not shared (for non-shared players, fully clean up media session)
+            audioFocus.release()
             notificationHandler.release()
             player.release()
         }

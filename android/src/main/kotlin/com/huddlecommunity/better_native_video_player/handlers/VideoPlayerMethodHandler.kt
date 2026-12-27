@@ -58,17 +58,13 @@ class VideoPlayerMethodHandler(
     private val diskCacheMaxBytes: Long = VideoCacheManager.DEFAULT_MAX_BYTES,
     // Mix with other apps' audio: never take audio focus, so music or a
     // podcast keeps playing (muted feed tiles, ambient background loops).
-    private val mixWithOthers: Boolean = false,
+    mixWithOthers: Boolean = false,
+    private val audioFocus: PlayerAudioFocus = PlayerAudioFocus(context, player, mixWithOthers),
     private var lowLatencyConfig: TwitchLowLatencyConfig = TwitchLowLatencyConfig(),
     private val adTracker: TwitchAdTracker = TwitchAdTracker()
 ) {
     companion object {
         private const val TAG = "VideoPlayerMethod"
-
-        // Grace period before a plain pause abandons audio focus — long
-        // enough to survive the background→PiP transition, short enough to
-        // stay polite to other audio apps.
-        private const val AUDIO_FOCUS_PAUSE_ABANDON_DELAY_MS = 30_000L
 
         /**
          * Determines if a URL is an HLS stream (.m3u8 extension or common
@@ -105,77 +101,6 @@ class VideoPlayerMethodHandler(
         return VideoCacheManager.buildCacheFactory(context, upstream, diskCacheMaxBytes)
     }
 
-    private val audioManager: AudioManager =
-        context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private var audioFocusRequest: AudioFocusRequest? = null
-    // Pause in response to focus loss, like the official Twitch player. A
-    // transient loss pauses and resumes on gain; a permanent loss pauses and
-    // releases the request, so the next play() asks again.
-    private var focusPaused = false
-    private var resumeAfterFocusGain = false
-    private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-        when (focusChange) {
-            AudioManager.AUDIOFOCUS_LOSS -> {
-                NpLog.d(TAG, "Audio focus lost permanently - pausing and releasing our request")
-                resumeAfterFocusGain = false
-                if (player.isPlaying) {
-                    focusPaused = true
-                    player.pause()
-                }
-                abandonAudioFocusForPlayback()
-            }
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                NpLog.d(TAG, "Audio focus lost transiently - pausing")
-                if (player.isPlaying) {
-                    resumeAfterFocusGain = true
-                    focusPaused = true
-                    player.pause()
-                }
-            }
-            AudioManager.AUDIOFOCUS_GAIN -> {
-                if (resumeAfterFocusGain && !player.isPlaying) {
-                    NpLog.d(TAG, "Audio focus regained - resuming")
-                    resumeAfterFocusGain = false
-                    focusPaused = false
-                    requestAudioFocusForPlayback()
-                    player.play()
-                } else {
-                    resumeAfterFocusGain = false
-                    focusPaused = false
-                }
-            }
-        }
-    }
-
-    // Deferred audio-focus abandon for plain pauses ("paused with intent to
-    // resume"): abandoning the instant isPlaying flips false silences the
-    // session when a lifecycle race pauses playback right as the app enters
-    // Picture-in-Picture (HAB-836). Stop/end/dispose still abandon
-    // immediately; a resume within the grace window cancels the abandon.
-    private val audioFocusHandler = Handler(Looper.getMainLooper())
-    private var pendingAudioFocusAbandon: Runnable? = null
-
-    private val audioFocusPlaybackListener = object : Player.Listener {
-        override fun onIsPlayingChanged(isPlaying: Boolean) {
-            if (isPlaying) {
-                focusPaused = false
-                requestAudioFocusForPlayback()
-            } else if (focusPaused) {
-                // The focus-loss handler owns the request and resume state.
-            } else if (player.playbackState == Player.STATE_IDLE ||
-                player.playbackState == Player.STATE_ENDED
-            ) {
-                abandonAudioFocusForPlayback()
-            } else {
-                scheduleDeferredAudioFocusAbandon()
-            }
-        }
-    }
-
-    init {
-        player.addListener(audioFocusPlaybackListener)
-    }
-
     private var availableQualities: List<Map<String, Any>> = emptyList()
     private var isAutoQuality = false
     private var lastBitrateCheck = 0L
@@ -196,64 +121,6 @@ class VideoPlayerMethodHandler(
 
     // Callback to handle fullscreen requests from Flutter
     var onFullscreenRequest: ((Boolean) -> Unit)? = null
-
-    private fun scheduleDeferredAudioFocusAbandon() {
-        cancelPendingAudioFocusAbandon()
-        val abandonRunnable = Runnable {
-            pendingAudioFocusAbandon = null
-            abandonAudioFocusForPlayback()
-        }
-        pendingAudioFocusAbandon = abandonRunnable
-        audioFocusHandler.postDelayed(abandonRunnable, AUDIO_FOCUS_PAUSE_ABANDON_DELAY_MS)
-    }
-
-    private fun cancelPendingAudioFocusAbandon() {
-        pendingAudioFocusAbandon?.let { audioFocusHandler.removeCallbacks(it) }
-        pendingAudioFocusAbandon = null
-    }
-
-    private fun requestAudioFocusForPlayback() {
-        cancelPendingAudioFocusAbandon()
-        if (mixWithOthers) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            if (audioFocusRequest == null) {
-                val attrs = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-                    .build()
-                audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                    .setAudioAttributes(attrs)
-                    .setOnAudioFocusChangeListener(audioFocusChangeListener)
-                    .build()
-            }
-            audioFocusRequest?.let { request ->
-                val result = audioManager.requestAudioFocus(request)
-                if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-                    NpLog.d(TAG, "Audio focus requested and granted")
-                }
-            }
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager.requestAudioFocus(
-                audioFocusChangeListener,
-                AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN
-            )
-        }
-    }
-
-    private fun abandonAudioFocusForPlayback() {
-        cancelPendingAudioFocusAbandon()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioFocusRequest?.let { request ->
-                audioManager.abandonAudioFocusRequest(request)
-                audioFocusRequest = null
-            }
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager.abandonAudioFocus(audioFocusChangeListener)
-        }
-    }
 
     /**
      * Handles incoming method calls from Flutter
@@ -547,9 +414,7 @@ class VideoPlayerMethodHandler(
                     // Auto play if requested - MUST be done after player is ready
                     if (autoPlay) {
                         NpLog.d(TAG, "Auto-playing video after ready")
-                        focusPaused = false
-                        resumeAfterFocusGain = false
-                        requestAudioFocusForPlayback()
+                        audioFocus.requestForPlayback()
                         player.play()
                         // Play event will be sent automatically by VideoPlayerObserver
                     }
@@ -572,9 +437,7 @@ class VideoPlayerMethodHandler(
      * Starts playback
      */
     private fun handlePlay(result: MethodChannel.Result) {
-        focusPaused = false
-        resumeAfterFocusGain = false
-        requestAudioFocusForPlayback()
+        audioFocus.requestForPlayback()
         player.play()
         result.success(null)
     }
@@ -583,13 +446,11 @@ class VideoPlayerMethodHandler(
      * Pauses playback
      */
     private fun handlePause(result: MethodChannel.Result) {
-        focusPaused = false
-        resumeAfterFocusGain = false
         player.pause()
         // Deferred, not immediate: a pause is "with intent to resume", and an
         // immediate abandon silences the session when a lifecycle race pauses
         // right as the app enters Picture-in-Picture (HAB-836).
-        scheduleDeferredAudioFocusAbandon()
+        audioFocus.onManualPause()
         result.success(null)
     }
 
@@ -1086,14 +947,14 @@ class VideoPlayerMethodHandler(
      * Disposes the player
      */
     private fun handleDispose(result: MethodChannel.Result) {
-        player.removeListener(audioFocusPlaybackListener)
-        abandonAudioFocusForPlayback()
         player.stop()
 
         // Remove from shared manager if this is a shared player
         if (controllerId != null) {
             sharedPlayerManager.removePlayer(context, controllerId)
             NpLog.d(TAG, "Removed shared player for controller ID: $controllerId")
+        } else {
+            audioFocus.release()
         }
 
         eventHandler.sendEvent("stopped")
@@ -1311,6 +1172,173 @@ class VideoPlayerMethodHandler(
         } catch (e: Exception) {
             NpLog.e(TAG, "Error setting subtitle track: ${e.message}", e)
             result.error("ERROR", "Failed to set subtitle track: ${e.message}", null)
+        }
+    }
+}
+
+
+/**
+ * Owns the Android audio-focus request for one ExoPlayer.
+ *
+ * Shared players keep one instance for the life of the player, so view
+ * recreation and multiple attached views never create competing requests
+ * on the same player. Non-shared players own their instance for the session.
+ */
+class PlayerAudioFocus(
+    context: Context,
+    private val player: ExoPlayer,
+    var mixWithOthers: Boolean = false,
+) {
+    companion object {
+        private const val TAG = "PlayerAudioFocus"
+
+        // Grace period before a plain pause abandons audio focus: long enough
+        // to survive the background to PiP transition, short enough to stay
+        // polite to other audio apps.
+        private const val PAUSE_ABANDON_DELAY_MS = 30_000L
+    }
+
+    private val audioManager: AudioManager =
+        context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val handler = Handler(Looper.getMainLooper())
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var pendingAbandon: Runnable? = null
+    private var focusPaused = false
+    private var resumeAfterFocusGain = false
+    private var released = false
+
+    private val focusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+        if (released) return@OnAudioFocusChangeListener
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                NpLog.d(TAG, "Audio focus lost permanently - pausing and releasing our request")
+                resumeAfterFocusGain = false
+                if (player.isPlaying) {
+                    focusPaused = true
+                    player.pause()
+                }
+                abandonAudioFocus()
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                NpLog.d(TAG, "Audio focus lost transiently - pausing")
+                if (player.isPlaying) {
+                    resumeAfterFocusGain = true
+                    focusPaused = true
+                    player.pause()
+                }
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                if (resumeAfterFocusGain && !player.isPlaying) {
+                    NpLog.d(TAG, "Audio focus regained - resuming")
+                    resumeAfterFocusGain = false
+                    focusPaused = false
+                    requestAudioFocus()
+                    player.play()
+                } else {
+                    resumeAfterFocusGain = false
+                    focusPaused = false
+                }
+            }
+        }
+    }
+
+    private val playbackListener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (released) return
+            if (isPlaying) {
+                focusPaused = false
+                requestAudioFocus()
+            } else if (focusPaused) {
+                // The focus-loss handler owns the request and resume state.
+            } else if (player.playbackState == Player.STATE_IDLE ||
+                player.playbackState == Player.STATE_ENDED
+            ) {
+                abandonAudioFocus()
+            } else {
+                scheduleDeferredAbandon()
+            }
+        }
+    }
+
+    init {
+        player.addListener(playbackListener)
+    }
+
+    fun requestForPlayback() {
+        focusPaused = false
+        resumeAfterFocusGain = false
+        requestAudioFocus()
+    }
+
+    fun onManualPause() {
+        focusPaused = false
+        resumeAfterFocusGain = false
+        scheduleDeferredAbandon()
+    }
+
+    fun release() {
+        if (released) return
+        released = true
+        player.removeListener(playbackListener)
+        abandonAudioFocus()
+    }
+
+    private fun scheduleDeferredAbandon() {
+        cancelPendingAbandon()
+        if (released) return
+        val runnable = Runnable {
+            pendingAbandon = null
+            abandonAudioFocus()
+        }
+        pendingAbandon = runnable
+        handler.postDelayed(runnable, PAUSE_ABANDON_DELAY_MS)
+    }
+
+    private fun cancelPendingAbandon() {
+        pendingAbandon?.let { handler.removeCallbacks(it) }
+        pendingAbandon = null
+    }
+
+    private fun requestAudioFocus() {
+        cancelPendingAbandon()
+        if (released || mixWithOthers) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (audioFocusRequest == null) {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .build()
+                audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(attrs)
+                    .setOnAudioFocusChangeListener(focusChangeListener)
+                    .build()
+            }
+            audioFocusRequest?.let { request ->
+                val result = audioManager.requestAudioFocus(request)
+                if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                    NpLog.d(TAG, "Audio focus requested and granted")
+                }
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.requestAudioFocus(
+                focusChangeListener,
+                AudioManager.STREAM_MUSIC,
+                AudioManager.AUDIOFOCUS_GAIN
+            )
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        cancelPendingAbandon()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            audioFocusRequest?.let { request ->
+                audioManager.abandonAudioFocusRequest(request)
+                audioFocusRequest = null
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.abandonAudioFocus(focusChangeListener)
         }
     }
 }

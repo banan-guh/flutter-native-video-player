@@ -15,6 +15,7 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import com.huddlecommunity.better_native_video_player.VideoPlayerMediaSessionService
 import com.huddlecommunity.better_native_video_player.handlers.VideoPlayerNotificationHandler
 import com.huddlecommunity.better_native_video_player.hls.TwitchLowLatencyConfig
+import com.huddlecommunity.better_native_video_player.handlers.PlayerAudioFocus
 import com.huddlecommunity.better_native_video_player.handlers.VideoPlayerEventHandler
 import io.flutter.plugin.common.EventChannel
 
@@ -31,6 +32,7 @@ class SharedPlayerManager {
 
     private val players = mutableMapOf<Int, ExoPlayer>()
     private val notificationHandlers = mutableMapOf<Int, VideoPlayerNotificationHandler>()
+    private val audioFocusControllers = mutableMapOf<Int, PlayerAudioFocus>()
 
     // Track active platform views for each controller
     // Map<ControllerId, Map<ViewId, SurfaceReconnectCallback>>
@@ -204,6 +206,27 @@ class SharedPlayerManager {
     }
 
     /**
+     * Gets or creates the single audio-focus owner for a shared player.
+     * Recreated views reuse the same owner instead of adding competing
+     * listeners to the ExoPlayer.
+     */
+    fun getOrCreateAudioFocus(
+        context: Context,
+        controllerId: Int,
+        player: ExoPlayer,
+        mixWithOthers: Boolean
+    ): PlayerAudioFocus {
+        val existing = audioFocusControllers[controllerId]
+        if (existing != null) {
+            existing.mixWithOthers = mixWithOthers
+            return existing
+        }
+        return PlayerAudioFocus(context, player, mixWithOthers).also {
+            audioFocusControllers[controllerId] = it
+        }
+    }
+
+    /**
      * Gets or creates a notification handler for the given controller ID
      */
     fun getOrCreateNotificationHandler(
@@ -325,6 +348,8 @@ class SharedPlayerManager {
         // First stop all views using this player
         stopAllViewsForController(controllerId)
 
+        audioFocusControllers.remove(controllerId)?.release()
+
         // Release notification handler
         notificationHandlers[controllerId]?.release(
             removeNotification = managersWithPlayers.all { it === this }
@@ -354,6 +379,9 @@ class SharedPlayerManager {
      * Clears all players (e.g., on logout)
      */
     fun clearAll(context: Context) {
+        audioFocusControllers.values.forEach { it.release() }
+        audioFocusControllers.clear()
+
         // Release all notification handlers
         notificationHandlers.values.forEach {
             it.release(removeNotification = managersWithPlayers.all { manager -> manager === this })
