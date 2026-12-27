@@ -108,13 +108,42 @@ class VideoPlayerMethodHandler(
     private val audioManager: AudioManager =
         context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var audioFocusRequest: AudioFocusRequest? = null
-    // Another app taking focus for good (the user resumed Spotify while our
-    // video was paused) must end our claim: forget the request so nothing
-    // holds or re-uses it, and the next play() asks again.
+    // Pause in response to focus loss, like the official Twitch player. A
+    // transient loss pauses and resumes on gain; a permanent loss pauses and
+    // releases the request, so the next play() asks again.
+    private var focusPaused = false
+    private var resumeAfterFocusGain = false
     private val audioFocusChangeListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-        if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
-            NpLog.d(TAG, "Audio focus lost permanently - releasing our request")
-            abandonAudioFocusForPlayback()
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                NpLog.d(TAG, "Audio focus lost permanently - pausing and releasing our request")
+                resumeAfterFocusGain = false
+                if (player.isPlaying) {
+                    focusPaused = true
+                    player.pause()
+                }
+                abandonAudioFocusForPlayback()
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                NpLog.d(TAG, "Audio focus lost transiently - pausing")
+                if (player.isPlaying) {
+                    resumeAfterFocusGain = true
+                    focusPaused = true
+                    player.pause()
+                }
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                if (resumeAfterFocusGain && !player.isPlaying) {
+                    NpLog.d(TAG, "Audio focus regained - resuming")
+                    resumeAfterFocusGain = false
+                    focusPaused = false
+                    requestAudioFocusForPlayback()
+                    player.play()
+                } else {
+                    resumeAfterFocusGain = false
+                    focusPaused = false
+                }
+            }
         }
     }
 
@@ -129,7 +158,10 @@ class VideoPlayerMethodHandler(
     private val audioFocusPlaybackListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying) {
+                focusPaused = false
                 requestAudioFocusForPlayback()
+            } else if (focusPaused) {
+                // The focus-loss handler owns the request and resume state.
             } else if (player.playbackState == Player.STATE_IDLE ||
                 player.playbackState == Player.STATE_ENDED
             ) {
@@ -515,6 +547,8 @@ class VideoPlayerMethodHandler(
                     // Auto play if requested - MUST be done after player is ready
                     if (autoPlay) {
                         NpLog.d(TAG, "Auto-playing video after ready")
+                        focusPaused = false
+                        resumeAfterFocusGain = false
                         requestAudioFocusForPlayback()
                         player.play()
                         // Play event will be sent automatically by VideoPlayerObserver
@@ -538,6 +572,8 @@ class VideoPlayerMethodHandler(
      * Starts playback
      */
     private fun handlePlay(result: MethodChannel.Result) {
+        focusPaused = false
+        resumeAfterFocusGain = false
         requestAudioFocusForPlayback()
         player.play()
         result.success(null)
@@ -547,6 +583,8 @@ class VideoPlayerMethodHandler(
      * Pauses playback
      */
     private fun handlePause(result: MethodChannel.Result) {
+        focusPaused = false
+        resumeAfterFocusGain = false
         player.pause()
         // Deferred, not immediate: a pause is "with intent to resume", and an
         // immediate abandon silences the session when a lifecycle race pauses
