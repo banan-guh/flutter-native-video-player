@@ -40,19 +40,29 @@ data class TwitchAdBreak(
 class TwitchAdTracker {
     @Volatile private var pods: List<TwitchAdPod> = emptyList()
     @Volatile private var serverTimeOffsetMs: Long = 0L
+    @Volatile private var hasServerTimeAnchor = false
+    @Volatile private var lastServerTimeMs: Long = Long.MIN_VALUE
 
     fun clear() {
         pods = emptyList()
         serverTimeOffsetMs = 0L
+        hasServerTimeAnchor = false
+        lastServerTimeMs = Long.MIN_VALUE
     }
 
-    fun updateFromPlaylist(playlist: String) {
+    fun updateFromPlaylist(playlist: String, localNowMs: Long = System.currentTimeMillis()) {
         val serverTime = SERVER_TIME_REGEX.find(playlist)?.groupValues?.get(1)
             ?.toDoubleOrNull()
-        val offset = if (serverTime != null) {
-            (serverTime * 1000.0).toLong() - System.currentTimeMillis()
-        } else {
-            0L
+        if (serverTime != null) {
+            val serverTimeMs = (serverTime * 1000.0).toLong()
+            // X-SERVER-TIME is the playlist session creation time and stays
+            // fixed across playlist reloads. Recomputing the offset from it
+            // every reload jumps the virtual clock back to session creation.
+            if (!hasServerTimeAnchor || serverTimeMs > lastServerTimeMs) {
+                serverTimeOffsetMs = serverTimeMs - localNowMs
+                lastServerTimeMs = serverTimeMs
+                hasServerTimeAnchor = true
+            }
         }
         val parsed = ArrayList<TwitchAdPod>()
         for (line in playlist.lineSequence()) {
@@ -78,20 +88,22 @@ class TwitchAdTracker {
             )
         }
         pods = parsed
-        serverTimeOffsetMs = offset
     }
 
-    fun activeBreak(nowMs: Long = System.currentTimeMillis()): TwitchAdBreak? {
-        val serverNow = nowMs + serverTimeOffsetMs
-        val pod = pods.firstOrNull { serverNow >= it.startMs && serverNow < it.endMs }
+    /** Active ad at an absolute server/playback epoch time. */
+    fun activeBreakAt(serverNowMs: Long): TwitchAdBreak? {
+        val pod = pods.firstOrNull { serverNowMs >= it.startMs && serverNowMs < it.endMs }
             ?: return null
         return TwitchAdBreak(
             position = pod.position,
             total = pod.total,
-            remainingMs = (pod.endMs - serverNow).coerceAtLeast(0L),
+            remainingMs = (pod.endMs - serverNowMs).coerceAtLeast(0L),
             durationMs = pod.durationMs,
         )
     }
+
+    fun activeBreak(nowMs: Long = System.currentTimeMillis()): TwitchAdBreak? =
+        activeBreakAt(nowMs + serverTimeOffsetMs)
 
     private companion object {
         val SERVER_TIME_REGEX = Regex("X-SERVER-TIME=\"([0-9.]+)\"")

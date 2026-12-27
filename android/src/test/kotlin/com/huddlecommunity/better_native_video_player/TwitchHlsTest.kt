@@ -29,6 +29,55 @@ class TwitchHlsTest {
         assertTrue(!rewritten.contains("p2.ts"))
     }
 
+
+    @Test
+    fun `stale server time does not reset countdown on playlist reload`() {
+        val now = Instant.parse("2026-12-26T11:37:34Z")
+        val t0 = now.toEpochMilli()
+        val start = now.minusSeconds(10)
+        val end = now.plusSeconds(20)
+        val playlist = """
+            #EXTM3U
+            #EXT-X-DATERANGE:ID="playlist-creation-1",CLASS="timestamp",START-DATE="$now",END-ON-NEXT=YES,X-SERVER-TIME="${now.epochSecond}"
+            #EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",START-DATE="$start",END-DATE="$end",DURATION=30.000,X-TV-TWITCH-AD-POD-LENGTH="1",X-TV-TWITCH-AD-POD-POSITION="0"
+        """.trimIndent()
+
+        val tracker = TwitchAdTracker()
+        tracker.updateFromPlaylist(playlist, localNowMs = t0)
+        assertEquals(20_000, tracker.activeBreak(t0)?.remainingMs)
+
+        tracker.updateFromPlaylist(playlist, localNowMs = t0 + 5_000)
+        assertEquals(15_000, tracker.activeBreak(t0 + 5_000)?.remainingMs)
+
+        tracker.clear()
+        assertNull(tracker.activeBreak(t0 + 5_000))
+    }
+
+    @Test
+    fun `pod position advances with playback time`() {
+        val now = Instant.parse("2026-12-26T11:37:34Z")
+        val t0 = now.toEpochMilli()
+        val playlist = """
+            #EXTM3U
+            #EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",START-DATE="${now.minusSeconds(10)}",DURATION=15.000,X-TV-TWITCH-AD-POD-LENGTH="2",X-TV-TWITCH-AD-POD-POSITION="0"
+            #EXT-X-DATERANGE:ID="stitched-ad-2",CLASS="twitch-stitched-ad",START-DATE="${now.plusSeconds(5)}",DURATION=15.000,X-TV-TWITCH-AD-POD-LENGTH="2",X-TV-TWITCH-AD-POD-POSITION="1"
+        """.trimIndent()
+
+        val tracker = TwitchAdTracker()
+        tracker.updateFromPlaylist(playlist)
+        val first = tracker.activeBreakAt(t0)
+        assertNotNull(first)
+        assertEquals(1, first.position)
+        assertEquals(2, first.total)
+        assertEquals(5_000, first.remainingMs)
+
+        val second = tracker.activeBreakAt(t0 + 5_000)
+        assertNotNull(second)
+        assertEquals(2, second.position)
+        assertEquals(2, second.total)
+        assertEquals(15_000, second.remainingMs)
+    }
+
     @Test
     fun `parses stitched ad pod position length and remaining time`() {
         val now = Instant.now().truncatedTo(ChronoUnit.SECONDS)

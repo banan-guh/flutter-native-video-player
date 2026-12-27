@@ -81,7 +81,22 @@ class VideoPlayerObserver(
     /** Emits stitched-ad state and countdown updates while an ad is playing. */
     private fun checkAdBreak() {
         val tracker = adTracker ?: return
-        val ad: TwitchAdBreak? = tracker.activeBreak()
+        val timeline = player.currentTimeline
+        val playbackTimeMs = if (!timeline.isEmpty) {
+            val window = timeline.getWindow(player.currentMediaItemIndex, Timeline.Window())
+            if (window.windowStartTimeMs != C.TIME_UNSET) {
+                window.windowStartTimeMs + player.currentPosition
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+        val ad: TwitchAdBreak? = if (playbackTimeMs != null) {
+            tracker.activeBreakAt(playbackTimeMs)
+        } else {
+            tracker.activeBreak()
+        }
         val remainingSeconds = ad?.let { (it.remainingMs + 999L) / 1000L }
         val key = if (ad == null) {
             "inactive"
