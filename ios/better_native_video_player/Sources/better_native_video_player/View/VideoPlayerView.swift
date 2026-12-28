@@ -53,6 +53,8 @@ import QuartzCore
     var allowsInlinePictureInPicture: Bool = true
 
     var player: AVPlayer?
+    var userRequestedPause: Bool = false
+    var isRecoveringFromStall: Bool = false
     private var methodChannel: FlutterMethodChannel
     private var channelName: String
 
@@ -1502,6 +1504,29 @@ import QuartzCore
                 npLog("   → Audio session reactivated")
             } catch {
                 npLog("   ⚠️ Failed to reactivate audio session: \(error.localizedDescription)")
+            }
+        }
+
+        // Live streams drift behind while backgrounded. Seek back to the live
+        // edge, but leave PiP and user-paused playback alone. Audio-only has
+        // no mounted player view.
+        if !isPipCurrentlyActive,
+           let player = player,
+           (player.rate > 0 || player.timeControlStatus == .waitingToPlayAtSpecifiedRate),
+           let item = player.currentItem,
+           item.duration.isIndefinite,
+           let window = liveSeekableWindow(of: item) {
+            let edge = CMTimeRangeGetEnd(window)
+            let target = CMTimeMaximum(window.start, CMTimeSubtract(edge, CMTime(seconds: 2, preferredTimescale: 600)))
+            let rate = desiredPlaybackSpeed
+            player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                DispatchQueue.main.async {
+                    guard let self = self, let player = self.player else { return }
+                    self.textureRenderer?.expectFrame()
+                    player.play()
+                    player.rate = rate
+                    self.updateNowPlayingPlaybackTime()
+                }
             }
         }
 

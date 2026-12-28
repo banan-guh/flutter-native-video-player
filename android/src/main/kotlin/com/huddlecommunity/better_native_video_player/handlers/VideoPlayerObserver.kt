@@ -10,6 +10,7 @@ import androidx.media3.common.Timeline
 import androidx.media3.common.C
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import com.huddlecommunity.better_native_video_player.NativeVideoPlayerPlugin
 import com.huddlecommunity.better_native_video_player.hls.TwitchAdBreak
 import com.huddlecommunity.better_native_video_player.hls.TwitchAdTracker
 
@@ -31,6 +32,8 @@ class VideoPlayerObserver(
 
     companion object {
         private const val TAG = "VideoPlayerObserver"
+        private const val STALL_WATCHDOG_MS = 12_000L
+        private const val MAX_RECOVERY_ATTEMPTS = 3
 
         /** HTTP status from a Media3 network failure, if the cause chain carries one. */
         fun httpStatus(error: Throwable?): Int? {
@@ -47,6 +50,15 @@ class VideoPlayerObserver(
 
     // Track if we've already sent a buffering event to avoid duplicates
     private var hasReportedBuffering = false
+
+    // Stall watchdog: detects indefinite STATE_BUFFERING and forces recovery
+    private var stallWatchdogRunnable: Runnable? = null
+    private var stallRecoveryAttempt = 0
+
+    // Consecutive BEHIND_LIVE_WINDOW recoveries. Capped like the stall watchdog
+    // so a stream that keeps falling off the live window cannot re-prepare
+    // forever silently; reset on STATE_READY.
+    private var behindLiveWindowAttempt = 0
 
     // Whether the current source has been READY before. Only its first READY
     // is the load finishing ("loaded"); later ones end a seek, a rebuffer or
@@ -184,15 +196,74 @@ class VideoPlayerObserver(
     fun release() {
         // Stop periodic updates
         stopTicker()
+        cancelStallWatchdog()
+    }
+
+    private fun isInPipMode(): Boolean =
+        NativeVideoPlayerPlugin.getActivity()?.isInPictureInPictureMode == true
+
+    private fun startStallWatchdog() {
+        cancelStallWatchdog()
+        val runnable = Runnable {
+            // playWhenReady=false means the user paused, so recovery would
+            // force-resume against their intent.
+            if (player.playbackState == Player.STATE_BUFFERING && player.playWhenReady) {
+                stallRecoveryAttempt++
+                if (stallRecoveryAttempt > MAX_RECOVERY_ATTEMPTS) {
+                    NpLog.e(TAG, "Stall watchdog exceeded $MAX_RECOVERY_ATTEMPTS attempts, giving up")
+                    eventHandler.sendEvent(
+                        "error",
+                        mapOf("message" to "Playback stalled after $MAX_RECOVERY_ATTEMPTS recovery attempts")
+                    )
+                    return@Runnable
+                }
+
+                eventHandler.sendEvent("buffering")
+                hasReportedBuffering = true
+
+                if (stallRecoveryAttempt <= 1 || isInPipMode()) {
+                    // Light recovery: re-prepare, preserving the media source.
+                    // Avoid stop() in PiP because it tears down the window.
+                    NpLog.w(TAG, "Stall watchdog fired (attempt $stallRecoveryAttempt, pip=${isInPipMode()}), light recovery")
+                    if (player.isCurrentMediaItemLive) {
+                        player.seekToDefaultPosition()
+                    }
+                    player.prepare()
+                    player.play()
+                } else {
+                    NpLog.w(TAG, "Stall watchdog fired (attempt $stallRecoveryAttempt), full stop/prepare/play")
+                    player.stop()
+                    player.prepare()
+                    player.play()
+                }
+                startStallWatchdog()
+            }
+        }
+        stallWatchdogRunnable = runnable
+        handler.postDelayed(runnable, STALL_WATCHDOG_MS)
+    }
+
+    private fun cancelStallWatchdog() {
+        stallWatchdogRunnable?.let { handler.removeCallbacks(it) }
+        stallWatchdogRunnable = null
+    }
+
+    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        if (!playWhenReady) {
+            cancelStallWatchdog()
+        } else if (player.playbackState == Player.STATE_BUFFERING) {
+            startStallWatchdog()
+        }
     }
 
     override fun onPlaybackStateChanged(playbackState: Int) {
         NpLog.d(TAG, "Playback state changed: $playbackState, isLoading: ${player.isLoading}")
         when (playbackState) {
             Player.STATE_IDLE -> {
-                // Player is idle
+                cancelStallWatchdog()
             }
             Player.STATE_BUFFERING -> {
+                startStallWatchdog()
                 // Send buffering event when entering BUFFERING state
                 // Only send if we haven't already reported buffering
                 if (!hasReportedBuffering) {
@@ -202,8 +273,11 @@ class VideoPlayerObserver(
                 }
             }
             Player.STATE_READY -> {
-                // Reset buffering flag when we're ready
+                cancelStallWatchdog()
+                // Reset buffering flag and recovery counters when we're ready
                 hasReportedBuffering = false
+                stallRecoveryAttempt = 0
+                behindLiveWindowAttempt = 0
 
                 if (!hasBeenReady) {
                     hasBeenReady = true
@@ -223,6 +297,7 @@ class VideoPlayerObserver(
                 }
             }
             Player.STATE_ENDED -> {
+                cancelStallWatchdog()
                 // When looping is enabled with REPEAT_MODE_ONE, this state shouldn't be reached
                 // as ExoPlayer handles looping internally. However, handle it for safety.
                 // Check actual repeat mode instead of stale enableLooping parameter
@@ -344,6 +419,25 @@ class VideoPlayerObserver(
     }
 
     override fun onPlayerError(error: PlaybackException) {
+        if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
+            behindLiveWindowAttempt++
+            if (behindLiveWindowAttempt > MAX_RECOVERY_ATTEMPTS) {
+                NpLog.e(TAG, "Behind live window exceeded $MAX_RECOVERY_ATTEMPTS recoveries, giving up")
+                eventHandler.sendEvent(
+                    "error",
+                    mapOf("message" to "Fell behind the live window after $MAX_RECOVERY_ATTEMPTS recovery attempts")
+                )
+                return
+            }
+            // Fell behind the live window: seek to the live edge and re-prepare.
+            NpLog.w(TAG, "Behind live window (attempt $behindLiveWindowAttempt), seeking to live edge")
+            eventHandler.sendEvent("buffering")
+            hasReportedBuffering = true
+            player.seekToDefaultPosition()
+            player.prepare()
+            player.play()
+            return
+        }
         NpLog.e(TAG, "Player error: ${error.message}", error)
         val data = mutableMapOf<String, Any>("message" to (error.message ?: "Unknown error"))
         httpStatus(error)?.let { data["httpStatus"] = it }

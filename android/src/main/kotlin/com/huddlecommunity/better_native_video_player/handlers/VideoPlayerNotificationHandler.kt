@@ -135,12 +135,11 @@ class VideoPlayerNotificationHandler(
             .setMediaMetadata(metadataBuilder.build())
             .build()
 
-        // Replace the MediaItem without interrupting playback
-        val wasPlaying = player.isPlaying
-        val position = player.currentPosition
+        // Replace the MediaItem without interrupting playback. A metadata-only
+        // replaceMediaItem preserves position, so do not seekTo() here: an
+        // explicit seek inside a live window re-anchors the target live offset
+        // to wherever playback currently is and defeats speed-based catch-up.
         player.replaceMediaItem(player.currentMediaItemIndex, updatedItem)
-        player.seekTo(position)
-        if (wasPlaying) player.play()
 
         NpLog.d(TAG, "Updated player MediaItem metadata - title: ${mediaInfo["title"]}, subtitle: ${mediaInfo["subtitle"]}")
     }

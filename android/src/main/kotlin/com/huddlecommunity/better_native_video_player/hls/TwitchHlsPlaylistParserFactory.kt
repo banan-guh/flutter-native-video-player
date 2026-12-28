@@ -67,7 +67,11 @@ class TwitchAdTracker {
         val parsed = ArrayList<TwitchAdPod>()
         for (line in playlist.lineSequence()) {
             if (!line.startsWith("#EXT-X-DATERANGE")) continue
-            if (!line.contains("CLASS=\"twitch-stitched-ad\"")) continue
+            // Twitch has used CLASS, ID prefixes and X-TV-TWITCH-AD-* attributes
+            // for stitched ads; accept any of them.
+            if (!(line.contains("CLASS=\"twitch-stitched-ad\"") ||
+                    line.contains("ID=\"stitched-ad-") ||
+                    line.contains("X-TV-TWITCH-AD-"))) continue
             val startMs = parseIsoAttributeMs(line, "START-DATE") ?: continue
             val durationMs = parseSecondsAttributeMs(line, "DURATION")
                 ?: parseSecondsAttributeMs(line, "X-TV-TWITCH-AD-POD-FILLED-DURATION")

@@ -57,6 +57,8 @@ extension VideoPlayerView {
             SharedPlayerManager.shared.touchController(controllerIdValue)
         }
 
+        userRequestedPause = false
+        isRecoveringFromStall = false
         let autoPlay = arguments["autoPlay"] as? Bool ?? false
         let headers = arguments["headers"] as? [String: String]
         let mediaInfo = arguments["mediaInfo"] as? [String: Any]

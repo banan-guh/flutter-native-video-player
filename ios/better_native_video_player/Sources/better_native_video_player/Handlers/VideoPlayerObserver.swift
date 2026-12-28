@@ -28,6 +28,7 @@ extension VideoPlayerView {
         item.addObserver(self, forKeyPath: "status", options: [.new, .old], context: nil)
         item.addObserver(self, forKeyPath: "playbackBufferEmpty", options: [.new], context: nil)
         item.addObserver(self, forKeyPath: "playbackLikelyToKeepUp", options: [.new], context: nil)
+        item.addObserver(self, forKeyPath: "playbackBufferFull", options: [.new], context: nil)
         // Report the video's display size so the Dart subtitle overlay can pin
         // captions to the video's content rect (platform views don't emit this
         // the way the texture renderer does).
@@ -68,6 +69,12 @@ extension VideoPlayerView {
             name: .AVPlayerItemFailedToPlayToEndTime,
             object: item
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(playerItemDidStall),
+            name: AVPlayerItem.playbackStalledNotification,
+            object: item
+        )
     }
 
     /// Removes the KVO registrations made on [observedItem], if any.
@@ -80,11 +87,17 @@ extension VideoPlayerView {
         item.removeObserver(self, forKeyPath: "status")
         item.removeObserver(self, forKeyPath: "playbackBufferEmpty")
         item.removeObserver(self, forKeyPath: "playbackLikelyToKeepUp")
+        item.removeObserver(self, forKeyPath: "playbackBufferFull")
         item.removeObserver(self, forKeyPath: "presentationSize")
         item.removeObserver(self, forKeyPath: "currentMediaSelection")
         NotificationCenter.default.removeObserver(
             self,
             name: .AVPlayerItemFailedToPlayToEndTime,
+            object: item
+        )
+        NotificationCenter.default.removeObserver(
+            self,
+            name: AVPlayerItem.playbackStalledNotification,
             object: item
         )
         observedItem = nil
@@ -193,12 +206,21 @@ extension VideoPlayerView {
                 // playing yet): the timeControlStatus observer sends "play".
                 if item.isPlaybackLikelyToKeepUp {
                     if let player = player {
-                        if player.rate > 0 && player.timeControlStatus == .playing {
+                        if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+                            seekToLiveEdgeAndPlay()
+                        } else if player.rate > 0 && player.timeControlStatus == .playing {
                             sendEvent("play")
                         } else if player.rate == 0 && player.timeControlStatus == .paused && player.reasonForWaitingToPlay == nil {
-                            sendEvent("pause")
+                            emitPausedOrBuffering(for: player)
                         }
                     }
+                }
+            case "playbackBufferFull":
+                // playbackLikelyToKeepUp can stay false even with a full
+                // buffer. Recover a waiting live player instead of sticking.
+                if item.isPlaybackBufferFull, let player = player,
+                   player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+                    seekToLiveEdgeAndPlay()
                 }
             case "presentationSize":
                 // Display size (rotation already applied by AVFoundation), so the
@@ -230,6 +252,7 @@ extension VideoPlayerView {
 
                 switch player.timeControlStatus {
                 case .playing:
+                    self.userRequestedPause = false
                     // ALWAYS update Now Playing info when playback starts
                     // This ensures media controls show the correct info whether in normal view or PiP
                     var mediaInfo = currentMediaInfo
@@ -313,7 +336,7 @@ extension VideoPlayerView {
                             }
                         }
 
-                        sendEvent("pause")
+                        emitPausedOrBuffering(for: player)
                     }
                 case .waitingToPlayAtSpecifiedRate:
                     // Player is buffering, event already sent by playbackBufferEmpty observer
@@ -388,6 +411,58 @@ extension VideoPlayerView {
         // Note: AirPlay availability changes are observed by the app-wide
         // route detector in SharedPlayerManager, which fans the event out to
         // all per-view and controller-level channels.
+    }
+
+    /// Distinguishes a silent buffer stall from a deliberate user pause.
+    func emitPausedOrBuffering(for player: AVPlayer) {
+        guard player.reasonForWaitingToPlay == nil, !isPipCurrentlyActive else { return }
+        let item = player.currentItem
+        let stalled = !userRequestedPause
+            && (item?.isPlaybackBufferEmpty == true
+                || item?.isPlaybackLikelyToKeepUp == false)
+        if stalled, let item = item, item.status != .failed {
+            sendEvent("buffering")
+        } else {
+            sendEvent("pause")
+        }
+    }
+
+    @objc func playerItemDidStall(notification: Notification) {
+        sendEvent("buffering")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            guard let self = self, let player = self.player else { return }
+            if player.timeControlStatus != .playing {
+                self.seekToLiveEdgeAndPlay()
+            }
+        }
+    }
+
+    /// Seeks a stalled live player back to the live edge and resumes playback.
+    func seekToLiveEdgeAndPlay() {
+        guard !isRecoveringFromStall, let player = player, let item = player.currentItem else { return }
+        guard item.duration.isIndefinite, !isPipCurrentlyActive, !userRequestedPause else {
+            player.play()
+            return
+        }
+        isRecoveringFromStall = true
+        guard let window = liveSeekableWindow(of: item) else {
+            player.play()
+            isRecoveringFromStall = false
+            return
+        }
+        let edge = CMTimeRangeGetEnd(window)
+        let target = CMTimeMaximum(window.start, CMTimeSubtract(edge, CMTime(seconds: 2, preferredTimescale: 600)))
+        let rate = desiredPlaybackSpeed
+        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self = self, let player = self.player else { return }
+                self.textureRenderer?.expectFrame()
+                player.play()
+                player.rate = rate
+                self.isRecoveringFromStall = false
+                self.updateNowPlayingPlaybackTime()
+            }
+        }
     }
 
     @objc func playerItemFailedToPlay(notification: Notification) {

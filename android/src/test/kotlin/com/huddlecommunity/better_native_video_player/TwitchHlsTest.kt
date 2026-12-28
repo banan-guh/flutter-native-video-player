@@ -79,6 +79,19 @@ class TwitchHlsTest {
     }
 
     @Test
+    fun `detects stitched ad ranges by id when class is absent`() {
+        val now = Instant.now().truncatedTo(ChronoUnit.SECONDS)
+        val playlist = """
+            #EXTM3U
+            #EXT-X-DATERANGE:ID="stitched-ad-1",START-DATE="${now.minusSeconds(5)}",DURATION=20.000
+        """.trimIndent()
+
+        val tracker = TwitchAdTracker()
+        tracker.updateFromPlaylist(playlist)
+        assertNotNull(tracker.activeBreak())
+    }
+
+    @Test
     fun `parses stitched ad pod position length and remaining time`() {
         val now = Instant.now().truncatedTo(ChronoUnit.SECONDS)
         val start = now.minusSeconds(10)

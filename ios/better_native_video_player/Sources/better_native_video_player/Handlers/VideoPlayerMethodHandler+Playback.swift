@@ -9,6 +9,7 @@ import MediaPlayer
 // all members keep full access to VideoPlayerView state.
 extension VideoPlayerView {
     func handlePlay(result: @escaping FlutterResult) {
+        userRequestedPause = false
         // Playing counts as "use" for the total-player LRU cap
         if let controllerIdValue = controllerId {
             SharedPlayerManager.shared.touchController(controllerIdValue)
@@ -28,6 +29,7 @@ extension VideoPlayerView {
     }
 
     func handlePause(result: @escaping FlutterResult) {
+        userRequestedPause = true
         player?.pause()
         if let controllerIdValue = controllerId {
             SharedPlayerManager.shared.setPlaybackRequested(false, for: controllerIdValue)
