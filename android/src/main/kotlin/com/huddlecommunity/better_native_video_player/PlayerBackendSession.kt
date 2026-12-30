@@ -55,7 +55,8 @@ class PlayerBackendSession(
     val notificationHandler: VideoPlayerNotificationHandler
     val methodHandler: VideoPlayerMethodHandler
     val observer: VideoPlayerObserver
-    val adTracker: TwitchAdTracker = TwitchAdTracker()
+    val adTracker: TwitchAdTracker =
+        controllerId?.let { sharedPlayerManager.getOrCreateAdTracker(it) } ?: TwitchAdTracker()
     private val audioFocus: PlayerAudioFocus
     val lowLatencyConfig: TwitchLowLatencyConfig =
         TwitchLowLatencyConfig.fromMap(args?.get("lowLatencyConfig") as? Map<*, *>)
@@ -241,6 +242,9 @@ class PlayerBackendSession(
                 NpLog.d(TAG, "Player is in IDLE state, sending idle event (synchronous)")
                 eventHandler.sendEvent("idle", synchronous = true)
             }
+            // Replay stitched-ad state: an ad can start while the view event
+            // sink is detached, and that transition would otherwise be lost.
+            observer.emitCurrentAdBreak()
         }
     }
 

@@ -14,6 +14,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import com.huddlecommunity.better_native_video_player.VideoPlayerMediaSessionService
 import com.huddlecommunity.better_native_video_player.handlers.VideoPlayerNotificationHandler
+import com.huddlecommunity.better_native_video_player.hls.TwitchAdTracker
 import com.huddlecommunity.better_native_video_player.hls.TwitchLowLatencyConfig
 import com.huddlecommunity.better_native_video_player.handlers.PlayerAudioFocus
 import com.huddlecommunity.better_native_video_player.handlers.VideoPlayerEventHandler
@@ -33,6 +34,7 @@ class SharedPlayerManager {
     private val players = mutableMapOf<Int, ExoPlayer>()
     private val notificationHandlers = mutableMapOf<Int, VideoPlayerNotificationHandler>()
     private val audioFocusControllers = mutableMapOf<Int, PlayerAudioFocus>()
+    private val adTrackers = mutableMapOf<Int, TwitchAdTracker>()
 
     // Track active platform views for each controller
     // Map<ControllerId, Map<ViewId, SurfaceReconnectCallback>>
@@ -240,6 +242,10 @@ class SharedPlayerManager {
         }
     }
 
+    /** Shared ad-range tracker so a recreated view keeps seeing the active ad. */
+    fun getOrCreateAdTracker(controllerId: Int): TwitchAdTracker =
+        adTrackers.getOrPut(controllerId) { TwitchAdTracker() }
+
     /**
      * Registers a platform view for a controller
      * The callback will be called when another view using the same controller is disposed
@@ -349,6 +355,7 @@ class SharedPlayerManager {
         stopAllViewsForController(controllerId)
 
         audioFocusControllers.remove(controllerId)?.release()
+        adTrackers.remove(controllerId)
 
         // Release notification handler
         notificationHandlers[controllerId]?.release(
@@ -381,6 +388,7 @@ class SharedPlayerManager {
     fun clearAll(context: Context) {
         audioFocusControllers.values.forEach { it.release() }
         audioFocusControllers.clear()
+        adTrackers.clear()
 
         // Release all notification handlers
         notificationHandlers.values.forEach {

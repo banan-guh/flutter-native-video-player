@@ -1203,6 +1203,11 @@ import QuartzCore
             sendEvent("isInitialized")
         }
 
+        // Replay stitched-ad state: an ad can start while the view event sink
+        // is detached, and that transition would otherwise be lost.
+        lastAdBreakKey = nil
+        updateAdBreakState()
+
         // Send initial AirPlay availability state (from the app-wide detector)
         if #available(iOS 11.0, *) {
             let isAvailable = SharedPlayerManager.shared.isAirPlayRouteAvailable

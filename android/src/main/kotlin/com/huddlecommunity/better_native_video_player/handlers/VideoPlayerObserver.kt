@@ -90,6 +90,12 @@ class VideoPlayerObserver(
 
     private var lastAdBreakKey: String? = null
 
+    /** Re-emits the current stitched-ad state for a newly attached event sink. */
+    fun emitCurrentAdBreak() {
+        lastAdBreakKey = null
+        checkAdBreak()
+    }
+
     /** Emits stitched-ad state and countdown updates while an ad is playing. */
     private fun checkAdBreak() {
         val tracker = adTracker ?: return
