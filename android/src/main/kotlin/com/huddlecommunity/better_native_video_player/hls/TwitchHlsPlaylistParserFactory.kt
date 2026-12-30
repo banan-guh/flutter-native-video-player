@@ -184,7 +184,7 @@ class TwitchHlsPlaylistParserFactory(
         override fun parse(uri: Uri, inputStream: InputStream): HlsPlaylist {
             val text = inputStream.readBytes().toString(Charsets.UTF_8)
             adTracker?.updateFromPlaylist(text)
-            val rewritten = if (isLowLatencyEnabled() && text.contains(PREFETCH_TAG)) {
+            val rewritten = if (isLowLatencyEnabled()) {
                 promotePrefetch(text, maxPromoted().coerceAtLeast(0))
             } else {
                 text
@@ -206,6 +206,8 @@ class TwitchHlsPlaylistParserFactory(
          * Promotes the first [maxPromoted] `#EXT-X-TWITCH-PREFETCH:<url>` lines
          * into normal segments, drops the rest, and rewrites target duration to
          * the real segment cadence so media3 reloads in step with segments.
+         * Streams without prefetch lines still get the target-duration rewrite,
+         * since Twitch often reports 6 while serving 2-second segments.
          */
         fun promotePrefetch(playlist: String, maxPromoted: Int): String {
             val lines = playlist.split("\n")

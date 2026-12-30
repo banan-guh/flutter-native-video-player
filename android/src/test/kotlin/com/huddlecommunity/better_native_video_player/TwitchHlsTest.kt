@@ -29,6 +29,24 @@ class TwitchHlsTest {
         assertTrue(!rewritten.contains("p2.ts"))
     }
 
+    @Test
+    fun `lowers inflated target duration when there are no prefetch lines`() {
+        val playlist = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXT-X-TARGETDURATION:6
+            #EXTINF:2.000,live
+            https://video.example/a.ts
+            #EXT-X-PROGRAM-DATE-TIME:2026-12-29T00:31:37.055Z
+            #EXTINF:2.000,live
+            https://video.example/b.ts
+        """.trimIndent() + "\n"
+
+        val rewritten = TwitchHlsPlaylistParserFactory.promotePrefetch(playlist, 1)
+        assertTrue(rewritten.contains("#EXT-X-TARGETDURATION:2\n"))
+        assertTrue(rewritten.contains("https://video.example/a.ts\n"))
+        assertTrue(rewritten.contains("https://video.example/b.ts\n"))
+    }
 
     @Test
     fun `stale server time does not reset countdown on playlist reload`() {
