@@ -131,6 +131,12 @@ class SharedPlayerManager {
         // with healthy decoders behave exactly as before.
         val renderersFactory = DefaultRenderersFactory(context)
             .setEnableDecoderFallback(true)
+        if (lowLatencyConfig?.enabled == true) {
+            // Live speed control otherwise runs every speed change through
+            // SonicAudioProcessor, which crackles. Let AudioTrack handle the
+            // speed changes natively instead.
+            renderersFactory.setEnableAudioOutputPlaybackParameters(true)
+        }
         if (forceSoftwareDecoders) {
             // Opt-in compatibility mode: prefer software decoders outright
             // (decoder fallback can't help when a hardware decoder
