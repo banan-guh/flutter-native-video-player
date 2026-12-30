@@ -73,7 +73,9 @@ class VideoPlayerEventHandler(private val isSharedPlayer: Boolean = false) : Eve
             NpLog.d(TAG, "Sending event synchronously: $name (eventSink is not null)")
             eventSink?.success(event)
         } else if (eventSink != null) {
-            NpLog.d(TAG, "Sending event asynchronously: $name (eventSink is not null)")
+            if (name != "timeUpdate") {
+                NpLog.d(TAG, "Sending event asynchronously: $name (eventSink is not null)")
+            }
             mainHandler.post {
                 eventSink?.success(event)
             }
