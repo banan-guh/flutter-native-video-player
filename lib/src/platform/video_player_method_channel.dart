@@ -14,8 +14,9 @@ class VideoPlayerMethodChannel {
 
   final int primaryPlatformViewId;
 
-  /// The controller ID, sent with [pause] so the native side can still reach
-  /// the controller's shared player when the view is gone.
+  /// The controller ID, sent with view-routed playback calls so the native
+  /// side can still reach the controller's shared player when the view is
+  /// gone.
   final int? controllerId;
   final MethodChannel _methodChannel;
 
@@ -229,14 +230,23 @@ class VideoPlayerMethodChannel {
     }
   }
 
-  /// Starts or resumes video playback
-  Future<void> play() async {
+  /// Starts or resumes video playback.
+  ///
+  /// Returns true when the native side played the controller's player
+  /// without a view: no `play` event follows then.
+  Future<bool> play() async {
     try {
-      await _methodChannel.invokeMethod<void>('play', <String, Object>{
-        'viewId': primaryPlatformViewId,
-      });
+      final bool? playedWithoutView = await _methodChannel.invokeMethod<bool>(
+        'play',
+        <String, Object>{
+          'viewId': primaryPlatformViewId,
+          'controllerId': ?controllerId,
+        },
+      );
+      return playedWithoutView ?? false;
     } catch (e) {
-      // Silently handle errors
+      debugPrint('Error calling play: $e');
+      return false;
     }
   }
 
@@ -272,12 +282,18 @@ class VideoPlayerMethodChannel {
     }
   }
 
-  /// Seeks a live stream to its live edge
+  /// Seeks a live stream to its live edge.
+  ///
+  /// Also works when the view is gone: the native side seeks the controller's
+  /// shared player by controller ID.
   Future<void> seekToLiveEdge() async {
     try {
       await _methodChannel.invokeMethod<void>(
         'seekToLiveEdge',
-        <String, Object>{'viewId': primaryPlatformViewId},
+        <String, Object>{
+          'viewId': primaryPlatformViewId,
+          'controllerId': ?controllerId,
+        },
       );
     } catch (e) {
       debugPrint('Error calling seekToLiveEdge: $e');

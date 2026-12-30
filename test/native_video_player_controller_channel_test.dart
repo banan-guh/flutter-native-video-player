@@ -577,6 +577,70 @@ void main() {
         });
       },
     );
+
+    testWidgets(
+      'a play the native side handled without a view reports playing',
+      (tester) async {
+        // Audio-only disposes the texture view while the shared player keeps
+        // running. Native reaches it by controller ID and answers true; the
+        // controller must then report playing itself, like pause does.
+        await tester.pumpWidget(const SizedBox());
+        final context = tester.element(find.byType(SizedBox));
+
+        await tester.runAsync(() async {
+          Map<Object?, Object?>? playArguments;
+          Map<Object?, Object?>? edgeArguments;
+          messenger.setMockMethodCallHandler(methodChannel, (call) async {
+            log.add('method:${call.method}');
+            if (call.method == 'play') {
+              playArguments = call.arguments as Map<Object?, Object?>?;
+              return true;
+            }
+            if (call.method == 'seekToLiveEdge') {
+              edgeArguments = call.arguments as Map<Object?, Object?>?;
+              return null;
+            }
+            if (call.method == 'getAvailableQualities') return <Object?>[];
+            return null;
+          });
+          mockControllerStream(19);
+          MockStreamHandlerEventSink? viewSink;
+          messenger.setMockStreamHandler(
+            const EventChannel('native_video_player_416'),
+            MockStreamHandler.inline(
+              onListen: (arguments, events) {
+                viewSink = events;
+              },
+            ),
+          );
+
+          final controller = NativeVideoPlayerController(id: 19);
+          final List<PlayerActivityState> states = <PlayerActivityState>[];
+          controller.addActivityListener(
+            (PlayerActivityEvent event) => states.add(event.state),
+          );
+          await flushSetup(controller);
+          await controller.onPlatformViewCreated(416, context);
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          viewSink!.success(<String, Object?>{'event': 'pause'});
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          expect(controller.activityState, PlayerActivityState.paused);
+
+          controller.onPlatformViewDisposed(416);
+          await controller.seekToLiveEdge();
+          expect(edgeArguments?['controllerId'], 19);
+
+          await controller.play();
+
+          expect(playArguments?['controllerId'], 19);
+          expect(controller.activityState, PlayerActivityState.playing);
+          expect(states.last, PlayerActivityState.playing);
+
+          await controller.dispose();
+          expect(flutterErrors, isEmpty);
+        });
+      },
+    );
   });
 
   group('embedded caption text scale', () {

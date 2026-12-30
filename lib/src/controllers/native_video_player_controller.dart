@@ -2187,7 +2187,13 @@ class NativeVideoPlayerController {
 
     // Starting (or replaying) a video: its buffering shows again.
     _endStateHolds();
-    await _methodChannel?.play();
+    final bool playedWithoutView = await _methodChannel?.play() ?? false;
+    // Without a view no native play event reaches Dart, so report it here.
+    if (playedWithoutView &&
+        !_isDisposed &&
+        _state.activityState != PlayerActivityState.playing) {
+      _handlePlatformViewEvent(<String, Object?>{'event': 'play'});
+    }
   }
 
   /// Pauses video playback

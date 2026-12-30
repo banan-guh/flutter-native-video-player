@@ -270,6 +270,10 @@ class NativeVideoPlayerPlugin(
                 view.handleMethodCall(call, result)
             } else if (call.method == "pause" && pauseWithoutView(args)) {
                 result.success(true)
+            } else if (call.method == "play" && playWithoutView(args)) {
+                result.success(true)
+            } else if (call.method == "seekToLiveEdge" && seekToLiveEdgeWithoutView(args)) {
+                result.success(null)
             } else {
                 result.error("NO_VIEW", "No view found for method call", null)
             }
@@ -339,6 +343,31 @@ class NativeVideoPlayerPlugin(
         val player = sharedPlayerManager.getExistingPlayer(controllerId) ?: return false
         player.pause()
         NpLog.d(TAG, "Paused controller $controllerId without a view")
+        return true
+    }
+
+    /**
+     * Resumes a controller's player when no view is attached (audio-only);
+     * the shared player keeps playing, so the play command must still land.
+     */
+    private fun playWithoutView(args: Map<*, *>?): Boolean {
+        val controllerId = (args?.get("controllerId") as? Number)?.toInt() ?: return false
+        val player = sharedPlayerManager.getExistingPlayer(controllerId) ?: return false
+        player.play()
+        NpLog.d(TAG, "Played controller $controllerId without a view")
+        return true
+    }
+
+    /**
+     * Jumps a viewless controller's live player to the live edge.
+     */
+    private fun seekToLiveEdgeWithoutView(args: Map<*, *>?): Boolean {
+        val controllerId = (args?.get("controllerId") as? Number)?.toInt() ?: return false
+        val player = sharedPlayerManager.getExistingPlayer(controllerId) ?: return false
+        if (player.isCurrentMediaItemLive) {
+            player.seekToDefaultPosition()
+        }
+        NpLog.d(TAG, "Sought controller $controllerId to live edge without a view")
         return true
     }
 
