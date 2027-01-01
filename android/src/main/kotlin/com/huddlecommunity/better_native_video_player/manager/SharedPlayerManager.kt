@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Player
 import androidx.media3.common.PriorityTaskManager
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -35,6 +36,7 @@ class SharedPlayerManager {
     private val notificationHandlers = mutableMapOf<Int, VideoPlayerNotificationHandler>()
     private val audioFocusControllers = mutableMapOf<Int, PlayerAudioFocus>()
     private val adTrackers = mutableMapOf<Int, TwitchAdTracker>()
+    private val viewlessListeners = mutableMapOf<Int, Player.Listener>()
 
     // Track active platform views for each controller
     // Map<ControllerId, Map<ViewId, SurfaceReconnectCallback>>
@@ -259,6 +261,7 @@ class SharedPlayerManager {
     fun registerView(controllerId: Int, viewId: Long, reconnectCallback: () -> Unit) {
         val views = activeViews.getOrPut(controllerId) { mutableMapOf() }
         views[viewId] = reconnectCallback
+        detachViewlessListener(controllerId)
         NpLog.d(TAG, "Registered view $viewId for controller $controllerId (total views: ${views.size})")
     }
 
@@ -283,7 +286,33 @@ class SharedPlayerManager {
             // Clean up empty maps
             if (views.isEmpty()) {
                 activeViews.remove(controllerId)
+                attachViewlessListener(controllerId)
             }
+        }
+    }
+
+    /** Forwards play/pause while no backend view is attached (audio-only). */
+    private fun attachViewlessListener(controllerId: Int) {
+        if (activeViews[controllerId]?.isNotEmpty() == true) return
+        if (viewlessListeners.containsKey(controllerId)) return
+        val player = players[controllerId] ?: return
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (activeViews[controllerId]?.isNotEmpty() == true) return
+                if (isPlaying) {
+                    sendControllerEvent(controllerId, "play")
+                } else if (!player.playWhenReady || player.playbackState != Player.STATE_BUFFERING) {
+                    sendControllerEvent(controllerId, "pause")
+                }
+            }
+        }
+        player.addListener(listener)
+        viewlessListeners[controllerId] = listener
+    }
+
+    private fun detachViewlessListener(controllerId: Int) {
+        viewlessListeners.remove(controllerId)?.let { listener ->
+            players[controllerId]?.removeListener(listener)
         }
     }
 
@@ -362,6 +391,7 @@ class SharedPlayerManager {
 
         audioFocusControllers.remove(controllerId)?.release()
         adTrackers.remove(controllerId)
+        detachViewlessListener(controllerId)
 
         // Release notification handler
         notificationHandlers[controllerId]?.release(
@@ -395,6 +425,7 @@ class SharedPlayerManager {
         audioFocusControllers.values.forEach { it.release() }
         audioFocusControllers.clear()
         adTrackers.clear()
+        viewlessListeners.clear()
 
         // Release all notification handlers
         notificationHandlers.values.forEach {

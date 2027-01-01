@@ -176,6 +176,35 @@ void main() {
 
       await controller.dispose();
     });
+
+    test('viewless activity events update playback state', () async {
+      mockMethodChannel();
+      mockControllerStream(8);
+
+      final controller = NativeVideoPlayerController(id: 8);
+      final states = <PlayerActivityState>[];
+      controller.addActivityListener((event) {
+        states.add(event.state);
+      });
+      await flushSetup(controller);
+
+      controllerSink!.success(<String, Object?>{'event': 'play'});
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.state.activityState, PlayerActivityState.playing);
+
+      controllerSink!.success(<String, Object?>{'event': 'pause'});
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.state.activityState, PlayerActivityState.paused);
+      expect(
+        states,
+        containsAllInOrder(<PlayerActivityState>[
+          PlayerActivityState.playing,
+          PlayerActivityState.paused,
+        ]),
+      );
+
+      await controller.dispose();
+    });
   });
 
   group('PiP events', () {

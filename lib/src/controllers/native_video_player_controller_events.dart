@@ -198,6 +198,12 @@ extension _ControllerEventPlumbing on NativeVideoPlayerController {
       }
       return;
     }
+
+    // Transport events from a viewless player (audio-only) reach the same
+    // activity path as view events, keeping play/pause state live.
+    if (_isActivityEvent(eventName)) {
+      _handlePlatformViewEvent(map);
+    }
   }
 
   /// Determines if an event name is an activity event
